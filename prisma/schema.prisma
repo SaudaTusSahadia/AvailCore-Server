@@ -23,11 +23,14 @@ enum ServiceStatus {
   INACTIVE
 }
 
+/// PENDING -> ACCEPTED -> PAID -> COMPLETED
+/// REJECTED and CANCELLED are terminal states.
 enum BookingStatus {
   PENDING
+  ACCEPTED
   PAID
-  APPROVED
   COMPLETED
+  REJECTED
   CANCELLED
 }
 
@@ -36,6 +39,18 @@ enum PaymentStatus {
   PAID
   FAILED
   REFUNDED
+}
+
+/// Refunds are processed manually by an admin after an eligible cancellation.
+enum RefundState {
+  NONE
+  REQUESTED
+  REFUNDED
+}
+
+enum OtpPurpose {
+  EMAIL
+  RESET
 }
 
 // ==========================================
@@ -49,6 +64,10 @@ model User {
   emailVerified Boolean @default(false)
   image         String?
 
+  // Profile
+  phone   String @default("")
+  address String @default("")
+
   // Better Auth Admin plugin fields
   role       String    @default("user")
   banned     Boolean   @default(false)
@@ -57,6 +76,23 @@ model User {
 
   // AvailCore application role
   appRole AppRole @default(CUSTOMER)
+
+  // Two-factor authentication (TOTP, RFC 6238)
+  twoFactorEnabled  Boolean @default(false)
+  totpSecret          String?
+  totpPendingSecret   String?
+  totpPendingExpiresAt DateTime?
+
+  // Provider profile
+  businessName String?
+  bio          String?
+  rating       Float?
+  jobsDone     Int     @default(0)
+  since        Int?
+
+  /// Demo admin accounts are read-only everywhere, enforced at the data layer.
+  readOnly Boolean @default(false)
+  isDemo   Boolean @default(false)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -67,6 +103,8 @@ model User {
   services         Service[]
   customerBookings Booking[] @relation("CustomerBookings")
   providerBookings Booking[] @relation("ProviderBookings")
+  customerPayments Payment[] @relation("CustomerPayments")
+  providerPayments Payment[] @relation("ProviderPayments")
 
   @@index([appRole])
   @@index([banned])
@@ -104,6 +142,7 @@ model Account {
   accessTokenExpiresAt  DateTime?
   refreshTokenExpiresAt DateTime?
   scope                 String?
+  /// bcrypt hash for the "credential" provider (email + password sign-in).
   password              String?
 
   createdAt DateTime @default(now())
@@ -126,7 +165,8 @@ model Verification {
 }
 
 // Better Auth JWT plugin
-model JWKS {
+
+model Jwks {
   id         String    @id
   publicKey  String
   privateKey String
@@ -139,6 +179,24 @@ model JWKS {
 }
 
 // ==========================================
+// OTP (email verification + password reset)
+// ==========================================
+
+model Otp {
+  id        String    @id @default(uuid())
+  /// "EMAIL:<email>" or "RESET:<email>"
+  key       String    @unique
+  code      String
+  purpose   OtpPurpose
+  expiresAt DateTime
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([expiresAt])
+  @@map("otp")
+}
+
+// ==========================================
 // SERVICE CATEGORY
 // ==========================================
 
@@ -146,6 +204,7 @@ model Category {
   id          String  @id @default(uuid())
   name        String
   slug        String  @unique
+  tagline     String  @default("")
   description String?
   image       String?
   isActive    Boolean @default(true)
@@ -156,6 +215,7 @@ model Category {
   services Service[]
 
   @@index([isActive])
+  @@map("Category")
 }
 
 // ==========================================
@@ -169,8 +229,11 @@ model Service {
   slug        String  @unique
   description String
   price       Decimal @db.Decimal(10, 2)
+  /// Minutes
   duration    Int
   image       String?
+  areas       String[] @default([])
+  highlights  String[] @default([])
 
   status ServiceStatus @default(ACTIVE)
 
@@ -190,6 +253,7 @@ model Service {
   @@index([status])
   @@index([price])
   @@index([createdAt])
+  @@map("Service")
 }
 
 // ==========================================
@@ -199,23 +263,40 @@ model Service {
 model Booking {
   id String @id @default(uuid())
 
+  /// Human readable reference, e.g. AC-2401
+  ref String @unique
+
   customerId String
   providerId String
-  serviceId  String
+  /// Nullable so a provider can delete a service while historical bookings keep their snapshots.
+  serviceId  String?
+  categoryId String
+
+  // Snapshots taken when the booking is created, so history stays intact
+  // even if the provider later edits or removes the service.
+  serviceTitle  String
+  serviceImage  String?
+  providerName  String
+  customerName  String
+  customerPhone String  @default("")
+  duration      Int
+  amount        Decimal @db.Decimal(10, 2)
 
   scheduledAt DateTime
   address     String
-  notes       String?
+  notes       String  @default("")
 
-  amount Decimal @db.Decimal(10, 2)
+  status        BookingStatus @default(PENDING)
+  rejectionNote String?
 
-  status BookingStatus @default(PENDING)
+  /// TimelineEvent[] — { status, label, at, note? }
+  timeline Json @default("[]")
 
   customer User @relation("CustomerBookings", fields: [customerId], references: [id], onDelete: Restrict)
 
   provider User @relation("ProviderBookings", fields: [providerId], references: [id], onDelete: Restrict)
 
-  service Service @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  service Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
 
   payment Payment?
 
@@ -225,8 +306,11 @@ model Booking {
   @@index([customerId])
   @@index([providerId])
   @@index([serviceId])
+  @@index([categoryId])
   @@index([status])
   @@index([scheduledAt])
+  @@index([createdAt])
+  @@map("Booking")
 }
 
 // ==========================================
@@ -236,24 +320,43 @@ model Booking {
 model Payment {
   id String @id @default(uuid())
 
+  /// Human readable reference, e.g. PAY-9101
+  ref String @unique
+
   bookingId String @unique
 
+  customerId String
+  providerId String
+
+  /// Stripe PaymentIntent id (pi_...)
   transactionId String? @unique
 
   amount Decimal @db.Decimal(10, 2)
 
   status PaymentStatus @default(PENDING)
 
-  paymentMethod String?
-  gateway       String  @default("STRIPE")
+  paymentMethod String?  @default("—")
+  gateway       String   @default("STRIPE")
 
   paidAt DateTime?
 
+  refundState       RefundState @default(NONE)
+  refundRequestedAt DateTime?
+  refundedAt        DateTime?
+
   booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  customer User @relation("CustomerPayments", fields: [customerId], references: [id], onDelete: Restrict)
+
+  provider User @relation("ProviderPayments", fields: [providerId], references: [id], onDelete: Restrict)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@index([customerId])
+  @@index([providerId])
   @@index([status])
+  @@index([refundState])
   @@index([createdAt])
+  @@map("Payment")
 }
