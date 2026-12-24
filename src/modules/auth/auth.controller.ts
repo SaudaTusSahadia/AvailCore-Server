@@ -73,12 +73,12 @@ const login = catchAsync(async (req: Request, res: Response) => {
 const demoLogin = catchAsync(async (req: Request, res: Response) => {
     const { role } = req.body as DemoLoginBody;
     const user = await authService.demoLogin(role);
-    issueSession(res, user);
+    issueSession(res, sessionSubject(user));
     sendResponse(res, {
         status: status.OK,
         success: true,
         message: `Signed in to the ${role.toLowerCase()} demo account.`,
-        data: { status: "ok", user: toPublicUser(user) },
+        data: { status: "ok", user },
     });
 });
 

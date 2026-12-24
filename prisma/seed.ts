@@ -395,9 +395,9 @@ const users: User[] = [
     isDemo: true,
   },
   {
-    id: "u-sauda-admin",
-    name: "Sauda Admin",
-    email: "sauda.cse8.bu@gmail.com",
+    id: "u-availcore-admin",
+    name: "AvailCore Admin",
+    email: "availcore.admin@gmail.com",
     password: "As1234567890",
     role: "ADMIN",
     phone: "+880 1700-445566",
@@ -409,9 +409,9 @@ const users: User[] = [
     createdAt: daysAgo(180),
   },
   {
-    id: "u-sauda-provider",
-    name: "Sauda Provider",
-    email: "sauda.cse8th.bu@gmail.com",
+    id: "u-availcore-provider",
+    name: "AvailCore Provider",
+    email: "availcore.provider@gmail.com",
     password: "As1234567890",
     role: "PROVIDER",
     phone: "+880 1711-778899",
@@ -421,16 +421,16 @@ const users: User[] = [
     twoFactorEnabled: false,
     emailVerified: true,
     createdAt: daysAgo(150),
-    businessName: "Sauda Home Services",
-    bio: "Reliable home maintenance team covering cleaning, electrical and plumbing fixes across central Dhaka.",
+    businessName: "AvailCore Home Services",
+    bio: "Reliable home maintenance team covering cleaning, electrical, AC and plumbing fixes across central Dhaka.",
     rating: 4.9,
     jobsDone: 64,
     since: 2022,
   },
   {
-    id: "u-sauda-customer",
-    name: "Sauda Tussahadia",
-    email: "saudatussahadia@gmail.com",
+    id: "u-availcore-customer",
+    name: "AvailCore Customer",
+    email: "availcore.customer@gmail.com",
     password: "As1234567890",
     role: "CUSTOMER",
     phone: "+880 1811-223344",
@@ -769,6 +769,82 @@ const serviceSeeds: ServiceSeed[] = [
       "Post-treatment advisory",
     ],
   },
+  {
+    id: "s-availcore-deep-clean",
+    title: "AvailCore Signature Deep Cleaning",
+    categoryId: "cat-cleaning",
+    providerId: "u-availcore-provider",
+    price: 3299,
+    duration: 210,
+    image: "/images/cleaning.jpg",
+    areas: ["Dhanmondi", "Banani", "Gulshan", "Mohammadpur"],
+    status: "ACTIVE",
+    description:
+      "The flagship AvailCore whole-home clean. A trained crew resets every room, sanitises bathrooms and degreases the kitchen with eco-safe supplies included.",
+    highlights: [
+      "All rooms, balconies and corridors",
+      "Kitchen and bathroom deep sanitisation",
+      "Eco-safe supplies and microfibre tools",
+      "Team of 2-3 professionals with supervisor",
+    ],
+  },
+  {
+    id: "s-availcore-plumbing",
+    title: "AvailCore Rapid Plumbing Fix",
+    categoryId: "cat-plumbing",
+    providerId: "u-availcore-provider",
+    price: 799,
+    duration: 60,
+    image: "/images/plumbing.jpg",
+    areas: ["Dhanmondi", "Banani", "Gulshan", "Mohammadpur", "Uttara"],
+    status: "ACTIVE",
+    description:
+      "A fast, tidy visit for drips, blocked drains, leaking taps and faulty valves. We trace the issue, fix it and pressure-test the line before leaving.",
+    highlights: [
+      "Leak detection and pipe repair",
+      "Tap, valve and connector replacement",
+      "Drain clearing and pressure test",
+      "30-day workmanship guarantee",
+    ],
+  },
+  {
+    id: "s-availcore-ac-care",
+    title: "AvailCore AC Seasonal Tune-Up",
+    categoryId: "cat-ac",
+    providerId: "u-availcore-provider",
+    price: 1499,
+    duration: 90,
+    image: "/images/ac.jpg",
+    areas: ["Dhanmondi", "Banani", "Gulshan", "Mohakhali", "Uttara"],
+    status: "ACTIVE",
+    description:
+      "A full seasonal service for split and window ACs. Coil wash, filter clean, drain flush and a refrigerant pressure check so your unit cools efficiently.",
+    highlights: [
+      "Coil, filter and blower cleaning",
+      "Drain line flush",
+      "Gas pressure and cooling check",
+      "Outdoor bracket inspection",
+    ],
+  },
+  {
+    id: "s-availcore-electrical",
+    title: "AvailCore Electrical Safety Check",
+    categoryId: "cat-electrical",
+    providerId: "u-availcore-provider",
+    price: 999,
+    duration: 75,
+    image: "/images/electrical.jpg",
+    areas: ["Dhanmondi", "Banani", "Gulshan", "Mohammadpur"],
+    status: "ACTIVE",
+    description:
+      "A preventive electrical health check for your home. We test sockets, switchboards, earthing and tripping breakers, then fix minor faults on the spot.",
+    highlights: [
+      "Socket and switchboard inspection",
+      "Circuit and earthing tests",
+      "Minor fault repair included",
+      "Written safety summary",
+    ],
+  },
 ];
 
 const services: Service[] = serviceSeeds.map((service, index) => ({
@@ -805,6 +881,7 @@ const defaultAddress: Record<string, string> = {
   "u-customer-3": "House 27, Road 7, Sector 4, Uttara, Dhaka 1230",
   "u-customer-4": "Apartment 6A, Road 51, Gulshan 2, Dhaka 1212",
   "u-customer-5": "House 9, Block C, Tajmahal Road, Mohammadpur, Dhaka 1207",
+  "u-availcore-customer": "Flat 3A, House 12, Road 5, Banani, Dhaka 1213",
 };
 
 const bookings: Booking[] = [];
@@ -1126,6 +1203,47 @@ addBooking({
   scheduledAt: at(7, 10),
   status: "PAID",
   createdAt: at(-3, 9),
+});
+
+// AvailCore seeded customer's bookings on the seeded provider's services
+addBooking({
+  id: "b-availcore-1",
+  ref: "AC-2435",
+  customerId: "u-availcore-customer",
+  serviceId: "s-availcore-deep-clean",
+  scheduledAt: at(2, 10),
+  status: "PENDING",
+  createdAt: hoursAgo(2),
+  notes: "Three-bedroom flat. Please bring a ladder for the ceiling fans.",
+});
+addBooking({
+  id: "b-availcore-2",
+  ref: "AC-2436",
+  customerId: "u-availcore-customer",
+  serviceId: "s-availcore-plumbing",
+  scheduledAt: at(4, 15),
+  status: "ACCEPTED",
+  createdAt: at(-1, 12),
+  notes: "Kitchen sink drains slowly and the balcony tap drips.",
+});
+addBooking({
+  id: "b-availcore-3",
+  ref: "AC-2437",
+  customerId: "u-availcore-customer",
+  serviceId: "s-availcore-ac-care",
+  scheduledAt: at(-10, 11),
+  status: "COMPLETED",
+  createdAt: daysAgo(14),
+});
+addBooking({
+  id: "b-availcore-4",
+  ref: "AC-2438",
+  customerId: "u-availcore-customer",
+  serviceId: "s-availcore-electrical",
+  scheduledAt: at(5, 9),
+  status: "PAID",
+  createdAt: at(-2, 10),
+  notes: "Check the bedroom circuit that trips when the AC starts.",
 });
 
 // Historical completed jobs for charts and earnings

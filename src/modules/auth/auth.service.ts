@@ -26,10 +26,11 @@ import type {
     VerifyTotpBody,
 } from "./auth.type";
 
-const ROLE_EMAILS: Record<string, string> = {
-    CUSTOMER: "customer@availcore.com",
-    PROVIDER: "provider@availcore.com",
-    ADMIN: "demo-admin@availcore.com",
+const demoCredentials = (role: DemoLoginBody["role"]): { email: string; password: string } => {
+    const demo = envVars.DEMO_AUTH;
+    if (role === "ADMIN") return { email: demo.ADMIN_EMAIL, password: demo.ADMIN_PASSWORD };
+    if (role === "PROVIDER") return { email: demo.PROVIDER_EMAIL, password: demo.PROVIDER_PASSWORD };
+    return { email: demo.CUSTOMER_EMAIL, password: demo.CUSTOMER_PASSWORD };
 };
 
 const GOOGLE_DEMO_EMAIL = "arif.mahmud@gmail.com";
@@ -183,17 +184,28 @@ const login = async (input: LoginBody): Promise<LoginResultDTO> => {
     return { status: "ok", user: toPublicUser(user) };
 };
 
-const getDemoAccount = async (role: DemoLoginBody["role"]) => {
-    const email = ROLE_EMAILS[role];
-    const user = email ? await findUserByEmail(email) : null;
-    if (!user) throw new AppError(status.NOT_FOUND, "Demo account is unavailable.");
-    if (user.banned) {
-        throw new AppError(status.FORBIDDEN, "This demo account has been blocked.");
+const demoLogin = async (role: DemoLoginBody["role"]) => {
+    const { email, password } = demoCredentials(role);
+    if (!email || !password) {
+        throw new AppError(
+            status.SERVICE_UNAVAILABLE,
+            "Demo login is not configured. Add DEMO_ADMIN_*, DEMO_PROVIDER_* and DEMO_CUSTOMER_* to the server environment.",
+        );
     }
-    return user;
-};
 
-const demoLogin = async (role: DemoLoginBody["role"]) => getDemoAccount(role);
+    // Demo login uses the same email + password verification as a normal sign-in.
+    const result = await login({ email, password });
+    if (result.status === "unverified") {
+        throw new AppError(status.FORBIDDEN, "Demo account email is not verified.");
+    }
+    if (result.status === "two-factor") {
+        throw new AppError(status.FORBIDDEN, "Demo account has two-factor authentication enabled.");
+    }
+    if (result.user.role !== role) {
+        throw new AppError(status.FORBIDDEN, "Demo account role does not match the requested role.");
+    }
+    return result.user;
+};
 
 const googleDemoLogin = async () => {
     const user = await findUserByEmail(GOOGLE_DEMO_EMAIL);
