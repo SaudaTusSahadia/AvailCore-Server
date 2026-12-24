@@ -1,7 +1,8 @@
+import { envVars } from "./config/env";
 import app from "./app";
 import { prisma } from "./lib/prisma";
 
-const PORT = process.env.PORT || 5000;
+const PORT = envVars.PORT || 5000;
 
 async function main() {
     try {
@@ -10,6 +11,7 @@ async function main() {
 
         app.listen(PORT, () => {
             console.log(`Server is running on http://localhost:${PORT}`);
+            console.log(`API base URL: http://localhost:${PORT}/api/v1`);
         });
     } catch (error) {
         console.error("An error occurred:", error);
