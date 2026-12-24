@@ -35,6 +35,9 @@ Production-style run: `npm run build` (bundles to `api/server.js`) or `npm start
 | `ACCESS_TOKEN_EXPIRES_IN` / `REFRESH_TOKEN_EXPIRES_IN` | no | `1d` / `7d` | Cookie lifetimes |
 | `OTP_EXPIRES_MINUTES` | no | `10` | Email / reset OTP TTL |
 | `TOTP_PENDING_EXPIRES_MINUTES` | no | `5` | 2FA setup secret TTL |
+| `DEMO_ADMIN_EMAIL` / `DEMO_ADMIN_PASSWORD` | no | — | Credentials used by `POST /auth/demo-login` for the `ADMIN` role |
+| `DEMO_PROVIDER_EMAIL` / `DEMO_PROVIDER_PASSWORD` | no | — | Credentials used by `POST /auth/demo-login` for the `PROVIDER` role |
+| `DEMO_CUSTOMER_EMAIL` / `DEMO_CUSTOMER_PASSWORD` | no | — | Credentials used by `POST /auth/demo-login` for the `CUSTOMER` role |
 | `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` | no | — | Enable real Stripe PaymentIntents checkout. Left empty, the signed simulated checkout fallback is used. |
 | `STRIPE_CURRENCY` | no | `bdt` | Stripe currency code |
 | `STRIPE_WEBHOOK_SECRET` | no | dev fallback | HMAC key for simulated checkout tokens |
@@ -56,7 +59,7 @@ Production-style run: `npm run build` (bundles to `api/server.js`) or `npm start
 | `npm run migrate` | `prisma migrate dev` (create/apply a migration) |
 | `npm run generate` | Regenerate the Prisma client into `generated/prisma` |
 
-> `seeding` is **destructive**: it wipes users, sessions, categories, services, bookings and payments, then inserts the demo dataset (19 users, 8 categories, 17 services, 33 bookings, 33 payments).
+> `seeding` is **destructive**: it wipes users, sessions, categories, services, bookings and payments, then inserts the demo dataset (19 users, 8 categories, 21 services, 37 bookings, 37 payments).
 
 ---
 
@@ -66,9 +69,9 @@ All demo accounts use password `Demo@1234` except the full admin (`Admin@1234`).
 
 | Role | Email | Name |
 | --- | --- | --- |
-| ADMIN (full) | `sauda.cse8.bu@gmail.com` | Sauda Admin |
-| PROVIDER | `sauda.cse8th.bu@gmail.com` | Sauda Provider (Sauda Home Services) |
-| CUSTOMER | `saudatussahadia@gmail.com` | Sauda Tussahadia |
+| ADMIN (full) | `availcore.admin@gmail.com` | AvailCore Admin |
+| PROVIDER | `availcore.provider@gmail.com` | AvailCore Provider (AvailCore Home Services) |
+| CUSTOMER | `availcore.customer@gmail.com` | AvailCore Customer |
 
 | Role | Email | Notes |
 | --- | --- | --- |
@@ -83,7 +86,7 @@ All demo accounts use password `Demo@1234` except the full admin (`Admin@1234`).
 
 Other customers: `farhana@example.com`, `sakib@example.com`, `mehjabin@example.com`, `rezaul@example.com`.
 
-`POST /auth/demo-login` with `{ "role": "CUSTOMER" | "PROVIDER" | "ADMIN" }` signs into the first three accounts without a password. `ADMIN` always lands on the read-only `demo-admin@availcore.com`.
+The three project-seeded accounts each own seeded data: the provider owns 4 services, the customer has 4 bookings on those services (pending, accepted, paid, completed), and the admin can manage every listing. `POST /auth/demo-login` with `{ "role": "CUSTOMER" | "PROVIDER" | "ADMIN" }` takes no email or password from the client; the server reads the matching `DEMO_*` credentials from `.env`, verifies them through the normal login flow and sets the session cookies.
 
 ---
 
@@ -202,7 +205,7 @@ All endpoints are under `/api/v1`. `auth` = authenticated (`checkAuth()`), role 
 | POST | `/verify-email` | public | `{ email, code }` → `{ user }` + sets cookies |
 | POST | `/resend-otp` | public | `{ email }` → `{ code, delivered }` |
 | POST | `/login` | public | `{ email, password }` → `LoginResultDTO` (`ok` sets cookies) |
-| POST | `/demo-login` | public | `{ role: "CUSTOMER" \| "PROVIDER" \| "ADMIN" }` |
+| POST | `/demo-login` | public | `{ role: "CUSTOMER" \| "PROVIDER" \| "ADMIN" }` → server logs in with `DEMO_*` env credentials and sets cookies |
 | POST | `/google-demo` | public | signs in as the Google demo customer |
 | POST | `/verify-totp` | public | `{ pendingToken, code }` → `{ status: "ok", user }` + cookies |
 | POST | `/forgot-password` | public | `{ email }` → `{ code?, delivered }` (sends reset email) |
