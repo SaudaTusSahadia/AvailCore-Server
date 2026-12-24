@@ -4,6 +4,7 @@ import { adminRouter } from "./modules/admin/admin.route";
 import { authRouter } from "./modules/auth/auth.route";
 import { bookingsRouter } from "./modules/bookings/bookings.route";
 import { categoriesRouter } from "./modules/categories/categories.route";
+import { chatRouter } from "./modules/chat/chat.route";
 import { paymentsRouter } from "./modules/payments/payments.route";
 import { servicesRouter } from "./modules/services/services.route";
 import { uploadsRouter } from "./modules/uploads/uploads.route";
@@ -26,6 +27,7 @@ router.use("/services", servicesRouter);
 router.use("/bookings", bookingsRouter);
 router.use("/payments", paymentsRouter);
 router.use("/uploads", uploadsRouter);
+router.use("/chat", chatRouter);
 router.use("/admin", adminRouter);
 
 export const indexRouter = router;

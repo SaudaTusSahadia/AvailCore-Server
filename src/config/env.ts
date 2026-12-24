@@ -48,6 +48,16 @@ export const envVars = {
     OTP_EXPIRES_MINUTES: optionalNumber("OTP_EXPIRES_MINUTES", 10),
     TOTP_PENDING_EXPIRES_MINUTES: optionalNumber("TOTP_PENDING_EXPIRES_MINUTES", 5),
 
+    // Demo login credentials (POST /auth/demo-login signs in with these server-side)
+    DEMO_AUTH: {
+        ADMIN_EMAIL: optional("DEMO_ADMIN_EMAIL"),
+        ADMIN_PASSWORD: optional("DEMO_ADMIN_PASSWORD"),
+        PROVIDER_EMAIL: optional("DEMO_PROVIDER_EMAIL"),
+        PROVIDER_PASSWORD: optional("DEMO_PROVIDER_PASSWORD"),
+        CUSTOMER_EMAIL: optional("DEMO_CUSTOMER_EMAIL"),
+        CUSTOMER_PASSWORD: optional("DEMO_CUSTOMER_PASSWORD"),
+    },
+
     // Stripe payments (PaymentIntents; no webhook required). Without STRIPE_SECRET_KEY the
     // API falls back to the signed simulated checkout + webhook flow for local demos.
     STRIPE_SECRET_KEY: optional("STRIPE_SECRET_KEY"),
@@ -79,7 +89,9 @@ export const envVars = {
         CLOUDINARY_API_SECRET: optional("CLOUDINARY_API_SECRET"),
     },
 
+    // AI assistant (optional; deterministic rules handle common requests without tokens)
     OpenRouter_API_KEY: optional("OpenRouter_API_KEY"),
+    CHAT_AI_MODEL: optional("CHAT_AI_MODEL", "openai/gpt-oss-20b:free"),
 };
 
 export type EnvConfig = typeof envVars;
