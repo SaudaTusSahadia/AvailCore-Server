@@ -38,6 +38,15 @@ var envVars = {
   // OTP / 2FA
   OTP_EXPIRES_MINUTES: optionalNumber("OTP_EXPIRES_MINUTES", 10),
   TOTP_PENDING_EXPIRES_MINUTES: optionalNumber("TOTP_PENDING_EXPIRES_MINUTES", 5),
+  // Demo login credentials (POST /auth/demo-login signs in with these server-side)
+  DEMO_AUTH: {
+    ADMIN_EMAIL: optional("DEMO_ADMIN_EMAIL"),
+    ADMIN_PASSWORD: optional("DEMO_ADMIN_PASSWORD"),
+    PROVIDER_EMAIL: optional("DEMO_PROVIDER_EMAIL"),
+    PROVIDER_PASSWORD: optional("DEMO_PROVIDER_PASSWORD"),
+    CUSTOMER_EMAIL: optional("DEMO_CUSTOMER_EMAIL"),
+    CUSTOMER_PASSWORD: optional("DEMO_CUSTOMER_PASSWORD")
+  },
   // Stripe payments (PaymentIntents; no webhook required). Without STRIPE_SECRET_KEY the
   // API falls back to the signed simulated checkout + webhook flow for local demos.
   STRIPE_SECRET_KEY: optional("STRIPE_SECRET_KEY"),
@@ -64,7 +73,9 @@ var envVars = {
     CLOUDINARY_API_KEY: optional("CLOUDINARY_API_KEY"),
     CLOUDINARY_API_SECRET: optional("CLOUDINARY_API_SECRET")
   },
-  OpenRouter_API_KEY: optional("OpenRouter_API_KEY")
+  // AI assistant (optional; deterministic rules handle common requests without tokens)
+  OpenRouter_API_KEY: optional("OpenRouter_API_KEY"),
+  CHAT_AI_MODEL: optional("CHAT_AI_MODEL", "openai/gpt-oss-20b:free")
 };
 
 // src/app.ts
@@ -74,10 +85,10 @@ import cookieParser from "cookie-parser";
 import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import { toNodeHandler } from "better-auth/node";
-import status23 from "http-status";
+import status25 from "http-status";
 
 // src/index.ts
-import { Router as Router9 } from "express";
+import { Router as Router10 } from "express";
 
 // src/modules/admin/admin.route.ts
 import { Router } from "express";
@@ -95,8 +106,8 @@ import status from "http-status";
 // src/errorHelpers/AppError.ts
 var AppError = class extends Error {
   statusCode;
-  constructor(statusCode, message, stack = "") {
-    super(message);
+  constructor(statusCode, message2, stack = "") {
+    super(message2);
     this.statusCode = statusCode;
     if (stack) {
       this.stack = stack;
@@ -1395,9 +1406,9 @@ async function sendMail(input) {
   } catch (error) {
     verified = false;
     transporter = null;
-    const message = error instanceof Error ? error.message : "Unknown SMTP error";
-    console.error(`[mail] Failed to send "${input.subject}" to ${input.to}: ${message}`);
-    return { delivered: false, skipped: false, error: message };
+    const message2 = error instanceof Error ? error.message : "Unknown SMTP error";
+    console.error(`[mail] Failed to send "${input.subject}" to ${input.to}: ${message2}`);
+    return { delivered: false, skipped: false, error: message2 };
   }
 }
 function exposesDevCode(result) {
@@ -1583,10 +1594,11 @@ function passwordResetEmailTemplate(params) {
 }
 
 // src/modules/auth/auth.service.ts
-var ROLE_EMAILS = {
-  CUSTOMER: "customer@availcore.com",
-  PROVIDER: "provider@availcore.com",
-  ADMIN: "demo-admin@availcore.com"
+var demoCredentials = (role) => {
+  const demo = envVars.DEMO_AUTH;
+  if (role === "ADMIN") return { email: demo.ADMIN_EMAIL, password: demo.ADMIN_PASSWORD };
+  if (role === "PROVIDER") return { email: demo.PROVIDER_EMAIL, password: demo.PROVIDER_PASSWORD };
+  return { email: demo.CUSTOMER_EMAIL, password: demo.CUSTOMER_PASSWORD };
 };
 var GOOGLE_DEMO_EMAIL = "arif.mahmud@gmail.com";
 var findUserByEmail = (email2) => prisma.user.findFirst({
@@ -1717,16 +1729,26 @@ var login = async (input) => {
   }
   return { status: "ok", user: toPublicUser(user) };
 };
-var getDemoAccount = async (role) => {
-  const email2 = ROLE_EMAILS[role];
-  const user = email2 ? await findUserByEmail(email2) : null;
-  if (!user) throw new AppError_default(status5.NOT_FOUND, "Demo account is unavailable.");
-  if (user.banned) {
-    throw new AppError_default(status5.FORBIDDEN, "This demo account has been blocked.");
+var demoLogin = async (role) => {
+  const { email: email2, password: password2 } = demoCredentials(role);
+  if (!email2 || !password2) {
+    throw new AppError_default(
+      status5.SERVICE_UNAVAILABLE,
+      "Demo login is not configured. Add DEMO_ADMIN_*, DEMO_PROVIDER_* and DEMO_CUSTOMER_* to the server environment."
+    );
   }
-  return user;
+  const result = await login({ email: email2, password: password2 });
+  if (result.status === "unverified") {
+    throw new AppError_default(status5.FORBIDDEN, "Demo account email is not verified.");
+  }
+  if (result.status === "two-factor") {
+    throw new AppError_default(status5.FORBIDDEN, "Demo account has two-factor authentication enabled.");
+  }
+  if (result.user.role !== role) {
+    throw new AppError_default(status5.FORBIDDEN, "Demo account role does not match the requested role.");
+  }
+  return result.user;
 };
-var demoLogin = async (role) => getDemoAccount(role);
 var googleDemoLogin = async () => {
   const user = await findUserByEmail(GOOGLE_DEMO_EMAIL);
   if (!user) throw new AppError_default(status5.NOT_FOUND, "Google demo account is unavailable.");
@@ -1869,18 +1891,18 @@ var login2 = catchAsync(async (req, res) => {
   if (result.status === "ok" || result.status === "unverified") {
     issueSession(res, sessionSubject(result.user));
   }
-  const message = result.status === "ok" ? "Signed in successfully." : result.status === "two-factor" ? "Enter the 6-digit code from your authenticator app." : "Verify your email to finish signing in.";
-  sendResponse(res, { status: status6.OK, success: true, message, data: result });
+  const message2 = result.status === "ok" ? "Signed in successfully." : result.status === "two-factor" ? "Enter the 6-digit code from your authenticator app." : "Verify your email to finish signing in.";
+  sendResponse(res, { status: status6.OK, success: true, message: message2, data: result });
 });
 var demoLogin2 = catchAsync(async (req, res) => {
   const { role } = req.body;
   const user = await authService.demoLogin(role);
-  issueSession(res, user);
+  issueSession(res, sessionSubject(user));
   sendResponse(res, {
     status: status6.OK,
     success: true,
     message: `Signed in to the ${role.toLowerCase()} demo account.`,
-    data: { status: "ok", user: toPublicUser(user) }
+    data: { status: "ok", user }
   });
 });
 var googleDemo = catchAsync(async (_req, res) => {
@@ -2738,15 +2760,690 @@ router4.get("/", categoriesController.list);
 router4.get("/:idOrSlug", validateRequest(categoryIdParamSchema), categoriesController.get);
 var categoriesRouter = router4;
 
-// src/modules/payments/payments.route.ts
+// src/modules/chat/chat.route.ts
 import { Router as Router5 } from "express";
 
-// src/modules/payments/payments.controller.ts
+// src/middleware/optionalAuth.ts
+var optionalAuth = async (req, _res, next) => {
+  try {
+    const accessToken = cookieUtils.getCookie(req, "accessToken");
+    if (!accessToken) return next();
+    const verifiedToken = jwtUtils.vefifyToken(accessToken, envVars.ACCESS_TOKEN_SECRET);
+    if (!verifiedToken.success || !verifiedToken.data) return next();
+    const payload = verifiedToken.data;
+    if (!payload.userId || payload.tokenType && payload.tokenType !== "access") return next();
+    const user = await prisma.user.findUnique({
+      where: { id: payload.userId },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        appRole: true,
+        banned: true,
+        readOnly: true
+      }
+    });
+    if (!user || user.banned) return next();
+    req.user = {
+      userId: user.id,
+      role: user.appRole,
+      email: user.email,
+      name: user.name,
+      readOnly: user.readOnly
+    };
+    return next();
+  } catch {
+    return next();
+  }
+};
+
+// src/modules/chat/chat.controller.ts
 import status12 from "http-status";
+
+// src/modules/chat/chat.service.ts
+import { randomUUID } from "crypto";
+import status11 from "http-status";
+var GUEST_CHAT_LIMIT = 3;
+var GUEST_CHAT_COOKIE = "availcore_chat_guest";
+var GUEST_COOKIE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1e3;
+function readGuestState(req) {
+  const token = cookieUtils.getCookie(req, GUEST_CHAT_COOKIE);
+  if (!token) return { guestId: randomUUID(), used: 0 };
+  const verified2 = jwtUtils.vefifyToken(token, envVars.ACCESS_TOKEN_SECRET);
+  if (!verified2.success || !verified2.data) return { guestId: randomUUID(), used: 0 };
+  const payload = verified2.data;
+  if (payload.tokenType !== "chat-guest" || typeof payload.guestId !== "string" || typeof payload.count !== "number" || !Number.isFinite(payload.count)) {
+    return { guestId: randomUUID(), used: 0 };
+  }
+  return {
+    guestId: payload.guestId,
+    used: Math.max(0, Math.min(GUEST_CHAT_LIMIT, Math.floor(payload.count)))
+  };
+}
+function guestUsage(used) {
+  const safe = Math.max(0, Math.min(GUEST_CHAT_LIMIT, used));
+  return { used: safe, limit: GUEST_CHAT_LIMIT, remaining: Math.max(0, GUEST_CHAT_LIMIT - safe) };
+}
+function writeGuestCookie(res, guestId, used) {
+  const token = jwtUtils.createToken(
+    { tokenType: "chat-guest", guestId, count: used },
+    envVars.ACCESS_TOKEN_SECRET,
+    { expiresIn: "30d" }
+  );
+  cookieUtils.setCookie(res, GUEST_CHAT_COOKIE, token, {
+    ...tokenUtils.baseCookieOptions,
+    maxAge: GUEST_COOKIE_MAX_AGE_MS
+  });
+}
+var CATEGORY_LABELS = {
+  cleaning: "home cleaning",
+  plumbing: "plumbing",
+  electrical: "electrical repair",
+  ac: "AC servicing",
+  appliance: "appliance repair",
+  painting: "painting",
+  carpentry: "carpentry",
+  pest: "pest control"
+};
+var CATEGORY_RULES = [
+  {
+    category: "cleaning",
+    pattern: /\b(clean(ing|er)?|deep clean|house clean(ing)?|housekeep(ing)?|maid|kitchen clean|bathroom clean)\b/i
+  },
+  {
+    category: "plumbing",
+    pattern: /\b(plumb(er|ing)?|leak(ing|age)?|pipe(s)?|tap|geyser|water heater|drain(age)?|sink|toilet|bathroom fitting(s)?)\b/i
+  },
+  {
+    category: "ac",
+    pattern: /\b(ac|air ?condition(er|ing)?|aircon|air-con|cooling|gas refill|jet service|ac tune[- ]?up)\b/i
+  },
+  {
+    category: "appliance",
+    pattern: /\b(appliance(s)?|washing machine|fridge|refrigerator|oven|microwave|dishwasher)\b/i
+  },
+  {
+    category: "electrical",
+    pattern: /\b(electric(ian|al)?|wiring|switch(board)?|socket|fan|light(s)?|mcb|fuse|power outlet)\b/i
+  },
+  {
+    category: "painting",
+    pattern: /\b(paint(ing|er)?|wall colou?r|texture finish|accent wall)\b/i
+  },
+  {
+    category: "carpentry",
+    pattern: /\b(carpent(er|ry)?|shelf|shelves|cabinet|door|lock|furniture|woodwork)\b/i
+  },
+  {
+    category: "pest",
+    pattern: /\b(pest(s)?|termite(s)?|cockroach(es)?|insect(s)?|mosquito(es)?|rodent(s)?|ant(s)?)\b/i
+  }
+];
+var SERVICE_PATTERN = /\b(service(s)?|book(ing)?|hire|clean(ing|er)?|deep clean|plumb(er|ing)?|leak|pipe|tap|geyser|electric(ian|al)?|wiring|switch|socket|fan|light|mcb|\bac\b|air ?condition(er|ing)?|aircon|cooling|gas refill|jet service|appliance|washing machine|fridge|refrigerator|paint(ing|er)?|carpent(er|ry)?|shelf|cabinet|door|lock|furniture|pest|termite|cockroach|insect|mosquito|rodent|repair|fix|maintenance|tune[- ]?up|installation|technician|professional|home help|help at home|sink|drain|toilet)\b/i;
+var TERM_RULES = [
+  [/\bdeep clean(ing)?\b/i, "deep clean"],
+  [/\bkitchen\b/i, "kitchen"],
+  [/\bbathroom\b/i, "bathroom"],
+  [/\bleak(ing|age)?\b/i, "leak"],
+  [/\bpipe(s)?\b/i, "pipe"],
+  [/\bgeyser|water heater\b/i, "geyser"],
+  [/\bwiring\b/i, "wiring"],
+  [/\bfan\b/i, "fan"],
+  [/\bswitch(board)?\b/i, "switch"],
+  [/\bmcb\b/i, "mcb"],
+  [/\bgas refill\b/i, "gas refill"],
+  [/\bjet service\b/i, "jet"],
+  [/\bwashing machine\b/i, "washing machine"],
+  [/\bfridge|refrigerator\b/i, "refrigerator"],
+  [/\bwall\b/i, "wall"],
+  [/\bshelf|shelves\b/i, "shelf"],
+  [/\bcabinet\b/i, "cabinet"],
+  [/\bdoor\b/i, "door"],
+  [/\block\b/i, "lock"],
+  [/\btermite\b/i, "termite"],
+  [/\binterior\b/i, "interior"]
+];
+var AVAILABLE_AREAS = [
+  "Dhanmondi",
+  "Mohammadpur",
+  "Jatrabari",
+  "Bashundhara",
+  "Uttara",
+  "Lalmatia",
+  "Banani",
+  "Gulshan",
+  "Baridhara",
+  "Mohakhali",
+  "Mirpur"
+];
+var NEAREST_AREA_MAP = [
+  ["Old Dhaka", "Jatrabari"],
+  ["New Market", "Dhanmondi"],
+  ["Green Road", "Dhanmondi"],
+  ["Badda", "Gulshan"],
+  ["Rampura", "Gulshan"],
+  ["Banasree", "Gulshan"],
+  ["Aftabnagar", "Gulshan"],
+  ["Niketan", "Gulshan"],
+  ["Khilgaon", "Jatrabari"],
+  ["Motijheel", "Jatrabari"],
+  ["Wari", "Jatrabari"],
+  ["Sayedabad", "Jatrabari"],
+  ["Demra", "Jatrabari"],
+  ["Paltan", "Jatrabari"],
+  ["Kakrail", "Jatrabari"],
+  ["Lalbagh", "Dhanmondi"],
+  ["Azimpur", "Dhanmondi"],
+  ["Kalabagan", "Dhanmondi"],
+  ["Panthapath", "Dhanmondi"],
+  ["Shahbagh", "Dhanmondi"],
+  ["Farmgate", "Dhanmondi"],
+  ["Zigatala", "Dhanmondi"],
+  ["Jigatola", "Dhanmondi"],
+  ["Hazaribagh", "Dhanmondi"],
+  ["Tejgaon", "Mohakhali"],
+  ["Moghbazar", "Mohakhali"],
+  ["Malibagh", "Mohakhali"],
+  ["Shantinagar", "Mohakhali"],
+  ["Shyamoli", "Mohammadpur"],
+  ["Adabor", "Mohammadpur"],
+  ["Agargaon", "Mohammadpur"],
+  ["Kallyanpur", "Mohammadpur"],
+  ["Bosila", "Mohammadpur"],
+  ["Savar", "Mirpur"],
+  ["Pallabi", "Mirpur"],
+  ["Kazipara", "Mirpur"],
+  ["Shewrapara", "Mirpur"],
+  ["Kafrul", "Mirpur"],
+  ["Cantonment", "Banani"],
+  ["Nikunja", "Uttara"],
+  ["Khilkhet", "Uttara"],
+  ["Airport", "Uttara"],
+  ["Tongi", "Uttara"],
+  ["Gazipur", "Uttara"],
+  ["Kuril", "Bashundhara"],
+  ["Vatara", "Bashundhara"],
+  ["Nadda", "Bashundhara"]
+];
+var PRICE_LABELS = {
+  "under-1000": "under \u09F31,000",
+  "1000-2000": "between \u09F31,000 and \u09F32,000",
+  "2000-3000": "between \u09F32,000 and \u09F33,000",
+  "3000-plus": "over \u09F33,000"
+};
+var SORT_LABELS = {
+  recommended: "recommended",
+  "price-asc": "lowest price first",
+  "price-desc": "highest price first",
+  rating: "top rated",
+  duration: "quickest first"
+};
+var ALLOWED_CATEGORIES = new Set(Object.keys(CATEGORY_LABELS));
+var ALLOWED_PRICES = /* @__PURE__ */ new Set(["under-1000", "1000-2000", "2000-3000", "3000-plus"]);
+var ALLOWED_SORTS = /* @__PURE__ */ new Set(["recommended", "price-asc", "price-desc", "rating", "duration"]);
+var AUTH_PATTERN = /\b(log ?in|sign ?in|sign ?up|sign ?out|log ?out|register|create (an? )?account|new account|forgot( my)? password|reset( my)? password|password|otp|verification|verify (my )?email|email verification|two[- ]?factor|2fa|authenticat(e|ion)|account (is )?blocked|blocked account|demo login|demo account|demo session)\b/i;
+var GENERAL_FAQ_PATTERN = /\b(payment|pay|stripe|card|checkout|charge|receipt|refund|cancel|cancellation|contact|support|human|agent|how (does|do|it works)|how it works)\b/i;
+var GREETING_PATTERN = /^\s*(hi|hello|hey|salam|assalamu alaikum|good (morning|afternoon|evening))\b/i;
+var THANKS_PATTERN = /\b(thanks|thank you|thik ache|ok thanks|great)\b/i;
+function authActionFor(message2) {
+  const text = message2.toLowerCase();
+  if (/\b(blocked|suspend(ed)?|banned)\b/.test(text)) {
+    return { label: "Contact support", href: "/contact" };
+  }
+  if (/\b(log ?out|sign ?out)\b/.test(text)) {
+    return { label: "Open dashboard", href: "/dashboard" };
+  }
+  if (/\b(register|sign ?up|create (an? )?account|new account)\b/.test(text)) {
+    return { label: "Create an account", href: "/register" };
+  }
+  if (/\b(forgot|forgotten|reset|change).*password\b|\bpassword.*(forgot|forgotten|reset|change)\b/.test(text)) {
+    return { label: "Reset your password", href: "/forgot-password" };
+  }
+  if (/\b(verify|verification|otp|email verification)\b/.test(text)) {
+    return { label: "Verify your email", href: "/verify-email" };
+  }
+  if (/\b(two[- ]?factor|2fa|authenticator)\b/.test(text)) {
+    return { label: "Sign in to manage 2FA", href: "/login" };
+  }
+  return { label: "Go to login", href: "/login" };
+}
+function authReplyFor(message2, action) {
+  const text = message2.toLowerCase();
+  if (action.href === "/contact") {
+    return "If your account has been blocked, sign-in and private actions are disabled for security. Please contact support@availcore.com so the team can review your account and restore access if appropriate.";
+  }
+  if (action.href === "/dashboard") {
+    return "You can end your session at any time with the Sign out button in your dashboard sidebar or header. On a shared device, always sign out after use.";
+  }
+  if (action.href === "/register") {
+    return "Creating an AvailCore account is simple. Select Create an account, enter your name, email and password, then verify the 6-digit code sent to your email. New accounts start as customers; providers and admins are assigned by the AvailCore team.";
+  }
+  if (action.href === "/forgot-password") {
+    return "You can reset your password securely from the Forgot password page. Enter your account email, verify the one-time code we send you, then choose a new password. If the email does not arrive, check your spam folder or request a new code.";
+  }
+  if (action.href === "/verify-email") {
+    return "Please verify your email address with the 6-digit code we sent you. If the code has expired, request a new one from the verification page and enter it promptly.";
+  }
+  if (/\b(two[- ]?factor|2fa|authenticator)\b/.test(text)) {
+    return "Two-factor authentication adds a 6-digit authenticator code after your password. Sign in with your email and password, then enter the current code from your authenticator app to finish signing in.";
+  }
+  if (/\b(demo|demo login|demo account)\b/.test(text)) {
+    return "You can explore AvailCore instantly with the Customer, Provider or Admin demo buttons on the login page. The server signs you in securely with the seeded demo account for that role.";
+  }
+  return "You can sign in with your email and password on the login page, or create a new account in under a minute. If you have forgotten your password, use the Forgot password link to reset it securely.";
+}
+function authRule(message2) {
+  if (!AUTH_PATTERN.test(message2)) return null;
+  const action = authActionFor(message2);
+  return {
+    reply: authReplyFor(message2, action),
+    intent: "AUTH",
+    action,
+    source: "rules"
+  };
+}
+function detectCategory(text) {
+  return CATEGORY_RULES.find((rule) => rule.pattern.test(text))?.category;
+}
+function areaBoundaryMatch(lowerText, name) {
+  const escaped = name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${escaped}\\b`).test(lowerText);
+}
+function detectArea(text) {
+  const lower = text.toLowerCase();
+  const available = [...AVAILABLE_AREAS].sort((a, b) => b.length - a.length).find((item) => areaBoundaryMatch(lower, item));
+  if (available) return { area: available };
+  const mapped = [...NEAREST_AREA_MAP].sort((a, b) => b[0].length - a[0].length).find(([unsupported]) => areaBoundaryMatch(lower, unsupported));
+  if (mapped) {
+    return { area: mapped[1], requestedArea: mapped[0] };
+  }
+  return void 0;
+}
+function detectTerm(text) {
+  return TERM_RULES.find(([pattern]) => pattern.test(text))?.[1];
+}
+function bandForBudget(amount) {
+  if (amount < 1e3) return "under-1000";
+  if (amount <= 2e3) return "1000-2000";
+  if (amount <= 3e3) return "2000-3000";
+  return "3000-plus";
+}
+function detectPriceBand(text) {
+  const normalized = text.toLowerCase().replace(/,/g, "");
+  const range = normalized.match(/\b(\d{3,6})\s*(?:-|to|and)\s*(\d{3,6})\b/);
+  if (range) {
+    const low = Number(range[1]);
+    const high = Number(range[2]);
+    if (Number.isFinite(low) && Number.isFinite(high) && high >= low) {
+      if (low < 1e3 && high < 1e3) return "under-1000";
+      if (low >= 1e3 && high <= 2e3) return "1000-2000";
+      if (low >= 2e3 && high <= 3e3) return "2000-3000";
+      if (low >= 3e3) return "3000-plus";
+      return bandForBudget(high);
+    }
+  }
+  const under = normalized.match(
+    /\b(?:under|below|less than|max(?:imum)?|within|up ?to|upto|budget(?: of)?|<=?)\s*(?:৳|tk\.?|bdt)?\s*(\d{3,6})\b/
+  );
+  if (under) {
+    const amount = Number(under[1]);
+    if (Number.isFinite(amount)) return bandForBudget(amount);
+  }
+  const suffix = normalized.match(/\b(\d{3,6})\s*(?:৳|tk\.?|bdt)?\s*(?:or less|max(?:imum)?|budget|limit)\b/);
+  if (suffix) {
+    const amount = Number(suffix[1]);
+    if (Number.isFinite(amount)) return bandForBudget(amount);
+  }
+  return void 0;
+}
+function detectSort(text) {
+  if (/\b(cheap(est)?|lowest price|low price|budget|affordable|low cost|low-cost)\b/i.test(text)) {
+    return "price-asc";
+  }
+  if (/\b(premium|luxury|high end|high-end|expensive|best quality)\b/i.test(text)) return "price-desc";
+  if (/\b(top[- ]?rated|highest rated|best|reliable|trusted|good rating)\b/i.test(text)) return "rating";
+  if (/\b(quick(est)?|fast(est)?|urgent|today|shortest|as soon as possible|asap)\b/i.test(text)) {
+    return "duration";
+  }
+  return void 0;
+}
+function buildServiceQuery(message2) {
+  const query = {};
+  const category = detectCategory(message2);
+  const areaMatch = detectArea(message2);
+  const price = detectPriceBand(message2);
+  const sort = detectSort(message2);
+  const term = detectTerm(message2);
+  if (term) query.q = term;
+  if (category) query.category = category;
+  if (areaMatch) query.area = areaMatch.area;
+  if (price) query.price = price;
+  if (sort) query.sort = sort;
+  return areaMatch?.requestedArea ? { query, requestedArea: areaMatch.requestedArea } : { query };
+}
+function hasQueryPreferences(query) {
+  return Boolean(query.q || query.category || query.area || query.price || query.sort);
+}
+function serviceHref(query) {
+  const params = new URLSearchParams();
+  if (query.q) params.set("q", query.q);
+  if (query.category) params.set("category", query.category);
+  if (query.area) params.set("area", query.area);
+  if (query.price) params.set("price", query.price);
+  if (query.sort && query.sort !== "recommended") params.set("sort", query.sort);
+  const search = params.toString();
+  return `/services${search ? `?${search}` : ""}`;
+}
+function describeQuery(query) {
+  const parts = [];
+  if (query.category) parts.push(CATEGORY_LABELS[query.category] ?? query.category);
+  else if (query.q) parts.push(query.q);
+  if (query.area) parts.push(`in ${query.area}`);
+  if (query.price) parts.push(PRICE_LABELS[query.price]);
+  if (query.sort && query.sort !== "recommended") parts.push(`sorted by ${SORT_LABELS[query.sort]}`);
+  return parts.join(" ");
+}
+function serviceReply(query, requestedArea) {
+  const href = serviceHref(query);
+  if (!hasQueryPreferences(query)) {
+    return {
+      reply: "Tell me the service type, your area or your budget and I will build a tailored search for you. Opening the full service directory now.",
+      intent: "SERVICE",
+      action: { label: "Browse services", href },
+      query,
+      source: "rules"
+    };
+  }
+  if (requestedArea && query.area) {
+    return {
+      reply: `We don't have services in ${requestedArea} yet, so I've selected ${query.area} (nearest available area) for ${describeQuery(query)}. Opening matching services now.`,
+      intent: "SERVICE",
+      action: { label: `View services in ${query.area}`, href },
+      query,
+      source: "rules"
+    };
+  }
+  return {
+    reply: `I have prepared a tailored search for ${describeQuery(query)}. Opening the matching services now.`,
+    intent: "SERVICE",
+    action: { label: "View matching services", href },
+    query,
+    source: "rules"
+  };
+}
+function generalFaqRule(message2) {
+  const text = message2.toLowerCase();
+  if (/\b(refund|cancel|cancellation)\b/.test(text)) {
+    return {
+      reply: "You can cancel from your booking details. Paid bookings cancelled at least 24 hours before the visit can request a full refund, which an admin reviews and processes within 5 to 7 working days.",
+      intent: "GENERAL",
+      action: { label: "Read how it works", href: "/how-it-works" },
+      source: "rules"
+    };
+  }
+  if (/\b(payment|pay|stripe|card|checkout|charge|receipt)\b/.test(text)) {
+    return {
+      reply: "AvailCore shows prices up front in BDT. You request a slot first, and payment opens only after the provider accepts. Card payments are verified securely by Stripe before your booking is marked paid.",
+      intent: "GENERAL",
+      action: { label: "How it works", href: "/how-it-works" },
+      source: "rules"
+    };
+  }
+  if (/\b(contact|support|human|agent|email|phone)\b/.test(text)) {
+    return {
+      reply: "Our support team can help with account, booking or payment questions. Send a message from the contact page and include your booking reference if your question is about a visit.",
+      intent: "GENERAL",
+      action: { label: "Contact support", href: "/contact" },
+      source: "rules"
+    };
+  }
+  if (/\b(how (does|do|it works)|how it works)\b/.test(text)) {
+    return {
+      reply: "AvailCore works in four steps: choose a service, request a time, pay once the provider accepts, then the provider completes the visit. You can track every step from your dashboard.",
+      intent: "GENERAL",
+      action: { label: "See how it works", href: "/how-it-works" },
+      source: "rules"
+    };
+  }
+  return null;
+}
+function smallTalkRule(message2) {
+  if (GREETING_PATTERN.test(message2)) {
+    return {
+      reply: "Hello! I am the AvailCore assistant. Tell me what home service you need, your area or budget, and I will prepare a matching search. I can also help with login and registration.",
+      intent: "GENERAL",
+      action: { label: "Browse services", href: "/services" },
+      source: "rules"
+    };
+  }
+  if (THANKS_PATTERN.test(message2)) {
+    return {
+      reply: "You are welcome. Ask anytime if you need help finding a home service or managing your AvailCore account.",
+      intent: "GENERAL",
+      source: "rules"
+    };
+  }
+  return null;
+}
+function defaultGeneralReply() {
+  return {
+    reply: "I can help you find a home service by category, area or budget, or guide you through login, registration and password reset. What would you like help with?",
+    intent: "GENERAL",
+    action: { label: "Browse services", href: "/services" },
+    source: "rules"
+  };
+}
+var AI_SYSTEM_PROMPT = [
+  "You are AvailCore's concise home-services assistant for Dhaka, Bangladesh (currency BDT, symbol \u09F3).",
+  "Return JSON only with keys: intent, reply, query.",
+  'intent is "AUTH", "SERVICE" or "GENERAL".',
+  "reply: professional, helpful, at most 55 words, no markdown.",
+  "query is only for SERVICE: optional q, category, area, price, sort.",
+  "category must be one of: cleaning, plumbing, electrical, ac, appliance, painting, carpentry, pest.",
+  "price must be one of: under-1000, 1000-2000, 2000-3000, 3000-plus.",
+  "sort must be one of: recommended, price-asc, price-desc, rating, duration.",
+  "Never invent services, prices, bookings or account details. For AUTH, explain the relevant login/register/reset step professionally."
+].join(" ");
+function sanitizeQuery(raw2) {
+  if (!raw2 || typeof raw2 !== "object") return {};
+  const source = raw2;
+  const query = {};
+  if (typeof source.q === "string") {
+    const q = source.q.trim().slice(0, 60);
+    if (q) query.q = q;
+  }
+  if (typeof source.category === "string" && ALLOWED_CATEGORIES.has(source.category)) {
+    query.category = source.category;
+  }
+  if (typeof source.area === "string") {
+    const matched = detectArea(source.area);
+    if (matched) query.area = matched.area;
+  }
+  if (typeof source.price === "string" && ALLOWED_PRICES.has(source.price)) {
+    query.price = source.price;
+  }
+  if (typeof source.sort === "string" && ALLOWED_SORTS.has(source.sort)) {
+    query.sort = source.sort;
+  }
+  return query;
+}
+function normalizeAiPayload(raw2, message2) {
+  if (!raw2 || typeof raw2 !== "object") return null;
+  const payload = raw2;
+  const intent = payload.intent === "AUTH" || payload.intent === "SERVICE" || payload.intent === "GENERAL" ? payload.intent : null;
+  if (!intent) return null;
+  const reply = typeof payload.reply === "string" ? payload.reply.trim().slice(0, 600) : "";
+  if (!reply) return null;
+  if (intent === "AUTH") {
+    const action = authActionFor(message2);
+    return { reply, intent, action, source: "ai" };
+  }
+  if (intent === "SERVICE") {
+    const query = sanitizeQuery(payload.query);
+    const href = serviceHref(query);
+    return {
+      reply,
+      intent,
+      action: {
+        label: hasQueryPreferences(query) ? "View matching services" : "Browse services",
+        href
+      },
+      query,
+      source: "ai"
+    };
+  }
+  return { reply, intent, source: "ai" };
+}
+async function askAi(message2, history) {
+  if (!envVars.OpenRouter_API_KEY) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7e3);
+  try {
+    const recentHistory = history.slice(-4).map((item) => ({ role: item.role, content: item.content.trim().slice(0, 320) }));
+    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${envVars.OpenRouter_API_KEY}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": envVars.CLIENT_URL,
+        "X-Title": "AvailCore Assistant"
+      },
+      body: JSON.stringify({
+        model: envVars.CHAT_AI_MODEL,
+        messages: [
+          { role: "system", content: AI_SYSTEM_PROMPT },
+          ...recentHistory,
+          { role: "user", content: message2.trim().slice(0, 500) }
+        ],
+        temperature: 0.2,
+        max_tokens: 180,
+        response_format: { type: "json_object" }
+      }),
+      signal: controller.signal
+    });
+    if (!response.ok) return null;
+    const json = await response.json();
+    const content = json.choices?.[0]?.message?.content;
+    if (!content) return null;
+    const cleaned = content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+    return normalizeAiPayload(JSON.parse(cleaned), message2);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function generateReply(message2, history) {
+  const auth2 = authRule(message2);
+  if (auth2) return auth2;
+  const { query: serviceQuery, requestedArea } = buildServiceQuery(message2);
+  const serviceIntent = SERVICE_PATTERN.test(message2);
+  const hasPrefs = hasQueryPreferences(serviceQuery);
+  if (hasPrefs && (serviceIntent || !GENERAL_FAQ_PATTERN.test(message2))) {
+    return serviceReply(serviceQuery, requestedArea);
+  }
+  const faq = generalFaqRule(message2);
+  if (faq) return faq;
+  if (serviceIntent) return serviceReply(serviceQuery, requestedArea);
+  const smallTalk = smallTalkRule(message2);
+  if (smallTalk) return smallTalk;
+  const ai = await askAi(message2, history);
+  if (ai) return ai;
+  return defaultGeneralReply();
+}
+async function sendMessage(input) {
+  const authenticated = Boolean(input.user);
+  if (!authenticated && input.guest.used >= GUEST_CHAT_LIMIT) {
+    throw new AppError_default(
+      status11.TOO_MANY_REQUESTS,
+      "You have used all 3 free guest messages. Log in or create a free account to keep chatting."
+    );
+  }
+  const reply = await generateReply(input.message, input.history);
+  const nextUsed = authenticated ? input.guest.used : Math.min(GUEST_CHAT_LIMIT, input.guest.used + 1);
+  return {
+    ...reply,
+    guest: authenticated ? null : guestUsage(nextUsed)
+  };
+}
+function getChatStatus(user, guestUsed) {
+  return {
+    authenticated: Boolean(user),
+    guest: user ? null : guestUsage(guestUsed),
+    aiEnabled: Boolean(envVars.OpenRouter_API_KEY)
+  };
+}
+var chatService = {
+  readGuestState,
+  writeGuestCookie,
+  sendMessage,
+  getChatStatus
+};
+
+// src/modules/chat/chat.controller.ts
+var message = catchAsync(async (req, res) => {
+  const { message: text, history } = req.body;
+  const guest = chatService.readGuestState(req);
+  const result = await chatService.sendMessage({
+    message: text,
+    history,
+    user: req.user,
+    guest
+  });
+  if (!req.user && result.guest) {
+    chatService.writeGuestCookie(res, guest.guestId, result.guest.used);
+  }
+  sendResponse(res, {
+    status: status12.OK,
+    success: true,
+    message: "Assistant replied successfully.",
+    data: result
+  });
+});
+var chatStatus = catchAsync(async (req, res) => {
+  const guest = chatService.readGuestState(req);
+  const data = chatService.getChatStatus(req.user, guest.used);
+  sendResponse(res, {
+    status: status12.OK,
+    success: true,
+    message: "Chat status retrieved successfully.",
+    data
+  });
+});
+var chatController = {
+  message,
+  status: chatStatus
+};
+
+// src/modules/chat/chat.validation.ts
+import { z as z5 } from "zod";
+var chatMessageSchema = z5.object({
+  body: z5.object({
+    message: z5.string({ error: "Type a message to chat." }).trim().min(1, "Type a message to chat.").max(500, "Keep messages under 500 characters."),
+    history: z5.array(
+      z5.object({
+        role: z5.enum(["user", "assistant"]),
+        content: z5.string().trim().min(1).max(600)
+      })
+    ).max(6, "Keep up to 6 recent messages.").optional().default([])
+  })
+});
+
+// src/modules/chat/chat.route.ts
+var router5 = Router5();
+router5.get("/status", optionalAuth, chatController.status);
+router5.post("/message", optionalAuth, validateRequest(chatMessageSchema), chatController.message);
+var chatRouter = router5;
+
+// src/modules/payments/payments.route.ts
+import { Router as Router6 } from "express";
+
+// src/modules/payments/payments.controller.ts
+import status14 from "http-status";
 
 // src/modules/payments/payments.service.ts
 import crypto4 from "crypto";
-import status11 from "http-status";
+import status13 from "http-status";
 
 // src/config/stripe.config.ts
 import Stripe from "stripe";
@@ -2773,46 +3470,46 @@ function createCheckoutToken(payload) {
 function verifyCheckoutToken(token) {
   const parts = token.split(".");
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
-    throw new AppError_default(status11.BAD_REQUEST, "Invalid webhook signature.");
+    throw new AppError_default(status13.BAD_REQUEST, "Invalid webhook signature.");
   }
   const [body, signature] = parts;
   const expected = sign(body);
   const receivedBuffer = Buffer.from(signature);
   const expectedBuffer = Buffer.from(expected);
   if (receivedBuffer.length !== expectedBuffer.length || !crypto4.timingSafeEqual(receivedBuffer, expectedBuffer)) {
-    throw new AppError_default(status11.BAD_REQUEST, "Invalid webhook signature.");
+    throw new AppError_default(status13.BAD_REQUEST, "Invalid webhook signature.");
   }
   let payload;
   try {
     payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
   } catch {
-    throw new AppError_default(status11.BAD_REQUEST, "Invalid webhook signature.");
+    throw new AppError_default(status13.BAD_REQUEST, "Invalid webhook signature.");
   }
   if (!payload || typeof payload.paymentId !== "string" || typeof payload.bookingId !== "string" || payload.outcome !== "SUCCEEDED" && payload.outcome !== "FAILED" || typeof payload.exp !== "number") {
-    throw new AppError_default(status11.BAD_REQUEST, "Invalid webhook signature.");
+    throw new AppError_default(status13.BAD_REQUEST, "Invalid webhook signature.");
   }
   if (payload.exp < Date.now()) {
-    throw new AppError_default(status11.BAD_REQUEST, "This checkout session has expired. Start the payment again.");
+    throw new AppError_default(status13.BAD_REQUEST, "This checkout session has expired. Start the payment again.");
   }
   return payload;
 }
 var checkout = async (customerId, input) => {
   const customer = await prisma.user.findUnique({ where: { id: customerId } });
-  if (!customer) throw new AppError_default(status11.NOT_FOUND, "Account not found.");
-  if (customer.banned) throw new AppError_default(status11.FORBIDDEN, "This account has been blocked.");
+  if (!customer) throw new AppError_default(status13.NOT_FOUND, "Account not found.");
+  if (customer.banned) throw new AppError_default(status13.FORBIDDEN, "This account has been blocked.");
   const booking = await prisma.booking.findUnique({
     where: { id: input.bookingId },
     include: { payment: true }
   });
-  if (!booking) throw new AppError_default(status11.NOT_FOUND, "Booking not found.");
+  if (!booking) throw new AppError_default(status13.NOT_FOUND, "Booking not found.");
   if (booking.customerId !== customer.id) {
-    throw new AppError_default(status11.FORBIDDEN, "You can only pay for your own bookings.");
+    throw new AppError_default(status13.FORBIDDEN, "You can only pay for your own bookings.");
   }
   if (booking.status === "PAID" || booking.status === "COMPLETED") {
-    throw new AppError_default(status11.BAD_REQUEST, "This booking is already paid.");
+    throw new AppError_default(status13.BAD_REQUEST, "This booking is already paid.");
   }
   if (booking.status !== "ACCEPTED") {
-    throw new AppError_default(status11.BAD_REQUEST, "Payment opens once the provider accepts your booking.");
+    throw new AppError_default(status13.BAD_REQUEST, "Payment opens once the provider accepts your booking.");
   }
   let payment = booking.payment;
   if (!payment) {
@@ -2866,7 +3563,7 @@ var webhook = async (token) => {
     include: paymentInclude2
   });
   if (!payment || payment.bookingId !== payload.bookingId) {
-    throw new AppError_default(status11.NOT_FOUND, "Payment not found.");
+    throw new AppError_default(status13.NOT_FOUND, "Payment not found.");
   }
   const booking = payment.booking;
   if (payload.outcome === "SUCCEEDED") {
@@ -2880,10 +3577,10 @@ var webhook = async (token) => {
       };
     }
     if (booking.status === "PAID" || booking.status === "COMPLETED") {
-      throw new AppError_default(status11.BAD_REQUEST, "This booking is already paid.");
+      throw new AppError_default(status13.BAD_REQUEST, "This booking is already paid.");
     }
     if (booking.status !== "ACCEPTED") {
-      throw new AppError_default(status11.BAD_REQUEST, "Payment opens once the provider accepts your booking.");
+      throw new AppError_default(status13.BAD_REQUEST, "Payment opens once the provider accepts your booking.");
     }
     const now2 = /* @__PURE__ */ new Date();
     const nowIso = now2.toISOString();
@@ -2922,7 +3619,7 @@ var webhook = async (token) => {
     };
   }
   if (payment.status === "PAID") {
-    throw new AppError_default(status11.CONFLICT, "This payment has already been processed.");
+    throw new AppError_default(status13.CONFLICT, "This payment has already been processed.");
   }
   const now = /* @__PURE__ */ new Date();
   const failed = await prisma.payment.update({
@@ -2949,30 +3646,30 @@ function cardMethodLabel(brand, last4) {
 async function createPaymentIntent(customerId, input) {
   if (!isStripeConfigured()) {
     throw new AppError_default(
-      status11.SERVICE_UNAVAILABLE,
+      status13.SERVICE_UNAVAILABLE,
       "Stripe checkout is not configured. Add STRIPE_SECRET_KEY and STRIPE_PUBLISHABLE_KEY to the server environment."
     );
   }
   const stripe = getStripe();
   if (!stripe) {
-    throw new AppError_default(status11.SERVICE_UNAVAILABLE, "Stripe checkout is not configured.");
+    throw new AppError_default(status13.SERVICE_UNAVAILABLE, "Stripe checkout is not configured.");
   }
   const customer = await prisma.user.findUnique({ where: { id: customerId } });
-  if (!customer) throw new AppError_default(status11.NOT_FOUND, "Account not found.");
-  if (customer.banned) throw new AppError_default(status11.FORBIDDEN, "This account has been blocked.");
+  if (!customer) throw new AppError_default(status13.NOT_FOUND, "Account not found.");
+  if (customer.banned) throw new AppError_default(status13.FORBIDDEN, "This account has been blocked.");
   const booking = await prisma.booking.findUnique({
     where: { id: input.bookingId },
     include: { payment: true }
   });
-  if (!booking) throw new AppError_default(status11.NOT_FOUND, "Booking not found.");
+  if (!booking) throw new AppError_default(status13.NOT_FOUND, "Booking not found.");
   if (booking.customerId !== customer.id) {
-    throw new AppError_default(status11.FORBIDDEN, "You can only pay for your own bookings.");
+    throw new AppError_default(status13.FORBIDDEN, "You can only pay for your own bookings.");
   }
   if (booking.status === "PAID" || booking.status === "COMPLETED") {
-    throw new AppError_default(status11.BAD_REQUEST, "This booking is already paid.");
+    throw new AppError_default(status13.BAD_REQUEST, "This booking is already paid.");
   }
   if (booking.status !== "ACCEPTED") {
-    throw new AppError_default(status11.BAD_REQUEST, "Payment opens once the provider accepts your booking.");
+    throw new AppError_default(status13.BAD_REQUEST, "Payment opens once the provider accepts your booking.");
   }
   let payment = booking.payment;
   if (!payment) {
@@ -3000,7 +3697,7 @@ async function createPaymentIntent(customerId, input) {
   const currency = envVars.STRIPE_CURRENCY;
   const amountMinor = Math.round(Number(booking.amount) * 100);
   if (!Number.isFinite(amountMinor) || amountMinor <= 0) {
-    throw new AppError_default(status11.BAD_REQUEST, "This booking has an invalid payable amount.");
+    throw new AppError_default(status13.BAD_REQUEST, "This booking has an invalid payable amount.");
   }
   let intent;
   try {
@@ -3020,12 +3717,12 @@ async function createPaymentIntent(customerId, input) {
   } catch (error) {
     console.error("[stripe] PaymentIntent create failed:", error instanceof Error ? error.message : error);
     throw new AppError_default(
-      status11.BAD_GATEWAY,
+      status13.BAD_GATEWAY,
       "Stripe could not start the payment. Check the Stripe keys and try again."
     );
   }
   if (!intent.client_secret) {
-    throw new AppError_default(status11.BAD_GATEWAY, "Stripe did not return a payment client secret.");
+    throw new AppError_default(status13.BAD_GATEWAY, "Stripe did not return a payment client secret.");
   }
   const updatedPayment = await prisma.payment.update({
     where: { id: payment.id },
@@ -3051,21 +3748,21 @@ async function createPaymentIntent(customerId, input) {
 async function confirmPaymentIntent(customerId, input) {
   if (!isStripeConfigured()) {
     throw new AppError_default(
-      status11.SERVICE_UNAVAILABLE,
+      status13.SERVICE_UNAVAILABLE,
       "Stripe checkout is not configured. Add STRIPE_SECRET_KEY and STRIPE_PUBLISHABLE_KEY to the server environment."
     );
   }
   const stripe = getStripe();
   if (!stripe) {
-    throw new AppError_default(status11.SERVICE_UNAVAILABLE, "Stripe checkout is not configured.");
+    throw new AppError_default(status13.SERVICE_UNAVAILABLE, "Stripe checkout is not configured.");
   }
   const payment = await prisma.payment.findFirst({
     where: { transactionId: input.paymentIntentId, customerId },
     include: paymentInclude2
   });
-  if (!payment) throw new AppError_default(status11.NOT_FOUND, "Payment not found for this payment intent.");
+  if (!payment) throw new AppError_default(status13.NOT_FOUND, "Payment not found for this payment intent.");
   if (input.bookingId && input.bookingId !== payment.bookingId) {
-    throw new AppError_default(status11.BAD_REQUEST, "This payment does not belong to that booking.");
+    throw new AppError_default(status13.BAD_REQUEST, "This payment does not belong to that booking.");
   }
   const booking = payment.booking;
   const alreadyPaid = payment.status === "PAID" || booking.status === "PAID" || booking.status === "COMPLETED";
@@ -3079,24 +3776,24 @@ async function confirmPaymentIntent(customerId, input) {
         booking: toBooking(booking)
       };
     }
-    throw new AppError_default(status11.CONFLICT, "This booking has already been paid.");
+    throw new AppError_default(status13.CONFLICT, "This booking has already been paid.");
   }
   if (booking.status !== "ACCEPTED") {
-    throw new AppError_default(status11.BAD_REQUEST, "Payment opens once the provider accepts your booking.");
+    throw new AppError_default(status13.BAD_REQUEST, "Payment opens once the provider accepts your booking.");
   }
   let intent;
   try {
     intent = await stripe.paymentIntents.retrieve(input.paymentIntentId);
   } catch (error) {
     console.error("[stripe] PaymentIntent retrieve failed:", error instanceof Error ? error.message : error);
-    throw new AppError_default(status11.BAD_REQUEST, "We could not verify this payment with Stripe. Try again.");
+    throw new AppError_default(status13.BAD_REQUEST, "We could not verify this payment with Stripe. Try again.");
   }
   if (intent.metadata?.paymentId !== payment.id || intent.metadata?.bookingId !== booking.id || intent.metadata?.customerId !== customerId) {
-    throw new AppError_default(status11.BAD_REQUEST, "This payment intent does not match the booking.");
+    throw new AppError_default(status13.BAD_REQUEST, "This payment intent does not match the booking.");
   }
   const expectedMinor = Math.round(Number(payment.amount) * 100);
   if (intent.amount !== expectedMinor || intent.currency.toLowerCase() !== envVars.STRIPE_CURRENCY) {
-    throw new AppError_default(status11.BAD_REQUEST, "The Stripe payment amount does not match this booking.");
+    throw new AppError_default(status13.BAD_REQUEST, "The Stripe payment amount does not match this booking.");
   }
   if (intent.status !== "succeeded") {
     const declined = intent.status === "requires_payment_method" || intent.status === "canceled";
@@ -3197,9 +3894,9 @@ var listPayments3 = async (actor, query) => {
 };
 var getPayment = async (actor, paymentId) => {
   const payment = await prisma.payment.findUnique({ where: { id: paymentId }, include: paymentInclude2 });
-  if (!payment) throw new AppError_default(status11.NOT_FOUND, "Payment not found.");
+  if (!payment) throw new AppError_default(status13.NOT_FOUND, "Payment not found.");
   const canView = actor.role === "ADMIN" || payment.customerId === actor.userId || payment.providerId === actor.userId;
-  if (!canView) throw new AppError_default(status11.FORBIDDEN, "You do not have access to this payment.");
+  if (!canView) throw new AppError_default(status13.FORBIDDEN, "You do not have access to this payment.");
   return toPayment(payment);
 };
 var getPaymentStats = async (actor) => {
@@ -3321,7 +4018,7 @@ var actorOf2 = (req) => ({
 var checkout2 = catchAsync(async (req, res) => {
   const result = await paymentsService.checkout(req.user.userId, req.body);
   sendResponse(res, {
-    status: status12.OK,
+    status: status14.OK,
     success: true,
     message: result.outcome === "FAILED" ? "Checkout session created (declined-card simulation)." : "Checkout session created. Confirm it through the simulated Stripe webhook.",
     data: result
@@ -3333,7 +4030,7 @@ var createIntent = catchAsync(async (req, res) => {
     req.body
   );
   sendResponse(res, {
-    status: status12.OK,
+    status: status14.OK,
     success: true,
     message: "Stripe PaymentIntent created.",
     data: result
@@ -3345,7 +4042,7 @@ var confirmIntent = catchAsync(async (req, res) => {
     req.body
   );
   sendResponse(res, {
-    status: status12.OK,
+    status: status14.OK,
     success: result.success,
     message: result.message,
     data: {
@@ -3361,11 +4058,11 @@ var webhook2 = catchAsync(async (req, res) => {
   const headerToken = req.header("x-availcore-signature") ?? req.header("stripe-signature") ?? void 0;
   const token = body?.token ?? headerToken;
   if (!token) {
-    throw new AppError_default(status12.BAD_REQUEST, "Missing webhook signature.");
+    throw new AppError_default(status14.BAD_REQUEST, "Missing webhook signature.");
   }
   const result = await paymentsService.webhook(token);
   sendResponse(res, {
-    status: status12.OK,
+    status: status14.OK,
     success: result.success,
     message: result.message,
     data: {
@@ -3382,7 +4079,7 @@ var list3 = catchAsync(async (req, res) => {
     req.query
   );
   sendResponse(res, {
-    status: status12.OK,
+    status: status14.OK,
     success: true,
     message: "Payments retrieved successfully.",
     data: result.items,
@@ -3392,7 +4089,7 @@ var list3 = catchAsync(async (req, res) => {
 var get3 = catchAsync(async (req, res) => {
   const payment = await paymentsService.getPayment(actorOf2(req), String(req.params.id));
   sendResponse(res, {
-    status: status12.OK,
+    status: status14.OK,
     success: true,
     message: "Payment retrieved successfully.",
     data: payment
@@ -3401,7 +4098,7 @@ var get3 = catchAsync(async (req, res) => {
 var stats2 = catchAsync(async (req, res) => {
   const result = await paymentsService.getPaymentStats(actorOf2(req));
   sendResponse(res, {
-    status: status12.OK,
+    status: status14.OK,
     success: true,
     message: "Payment statistics retrieved successfully.",
     data: result
@@ -3418,83 +4115,83 @@ var paymentsController = {
 };
 
 // src/modules/payments/payments.validation.ts
-import { z as z5 } from "zod";
-var checkoutSchema = z5.object({
-  body: z5.object({
-    bookingId: z5.string({ error: "Choose a booking to pay for." }).trim().min(1, "Choose a booking to pay for."),
-    simulateFailure: z5.boolean().optional().default(false),
-    cardLast4: z5.string().trim().regex(/^\d{4}$/, "The card's last 4 digits must be 4 numbers.").optional()
+import { z as z6 } from "zod";
+var checkoutSchema = z6.object({
+  body: z6.object({
+    bookingId: z6.string({ error: "Choose a booking to pay for." }).trim().min(1, "Choose a booking to pay for."),
+    simulateFailure: z6.boolean().optional().default(false),
+    cardLast4: z6.string().trim().regex(/^\d{4}$/, "The card's last 4 digits must be 4 numbers.").optional()
   })
 });
-var webhookSchema = z5.object({
-  body: z5.object({
-    token: z5.string().trim().min(1, "Missing webhook signature.").optional()
+var webhookSchema = z6.object({
+  body: z6.object({
+    token: z6.string().trim().min(1, "Missing webhook signature.").optional()
   })
 });
-var createIntentSchema = z5.object({
-  body: z5.object({
-    bookingId: z5.string({ error: "Choose a booking to pay for." }).trim().min(1, "Choose a booking to pay for.")
+var createIntentSchema = z6.object({
+  body: z6.object({
+    bookingId: z6.string({ error: "Choose a booking to pay for." }).trim().min(1, "Choose a booking to pay for.")
   })
 });
-var confirmIntentSchema = z5.object({
-  body: z5.object({
-    paymentIntentId: z5.string({ error: "Missing Stripe payment intent." }).trim().min(3, "Missing Stripe payment intent.").max(120, "Invalid Stripe payment intent."),
-    bookingId: z5.string().trim().max(120).optional()
+var confirmIntentSchema = z6.object({
+  body: z6.object({
+    paymentIntentId: z6.string({ error: "Missing Stripe payment intent." }).trim().min(3, "Missing Stripe payment intent.").max(120, "Invalid Stripe payment intent."),
+    bookingId: z6.string().trim().max(120).optional()
   })
 });
-var paymentListQuerySchema = z5.object({
-  query: z5.object({
-    status: z5.enum(["PENDING", "PAID", "FAILED", "REFUNDED"]).optional(),
-    refundState: z5.enum(["NONE", "REQUESTED", "REFUNDED"]).optional(),
-    bookingId: z5.string().trim().max(120).optional(),
-    page: z5.coerce.number().int().min(1).optional().default(1),
-    limit: z5.coerce.number().int().min(1).max(50).optional().default(10)
+var paymentListQuerySchema = z6.object({
+  query: z6.object({
+    status: z6.enum(["PENDING", "PAID", "FAILED", "REFUNDED"]).optional(),
+    refundState: z6.enum(["NONE", "REQUESTED", "REFUNDED"]).optional(),
+    bookingId: z6.string().trim().max(120).optional(),
+    page: z6.coerce.number().int().min(1).optional().default(1),
+    limit: z6.coerce.number().int().min(1).max(50).optional().default(10)
   })
 });
-var paymentIdParamSchema = z5.object({
-  params: z5.object({
-    id: z5.string().trim().min(1, "Payment identifier is required.")
+var paymentIdParamSchema = z6.object({
+  params: z6.object({
+    id: z6.string().trim().min(1, "Payment identifier is required.")
   })
 });
 
 // src/modules/payments/payments.route.ts
-var router5 = Router5();
-router5.post("/webhook", validateRequest(webhookSchema), paymentsController.webhook);
-router5.use(checkAuth());
-router5.post(
+var router6 = Router6();
+router6.post("/webhook", validateRequest(webhookSchema), paymentsController.webhook);
+router6.use(checkAuth());
+router6.post(
   "/checkout",
   checkAuth(AppRole.CUSTOMER),
   denyReadOnly,
   validateRequest(checkoutSchema),
   paymentsController.checkout
 );
-router5.post(
+router6.post(
   "/create-intent",
   checkAuth(AppRole.CUSTOMER),
   denyReadOnly,
   validateRequest(createIntentSchema),
   paymentsController.createIntent
 );
-router5.post(
+router6.post(
   "/confirm-intent",
   checkAuth(AppRole.CUSTOMER),
   denyReadOnly,
   validateRequest(confirmIntentSchema),
   paymentsController.confirmIntent
 );
-router5.get("/stats", paymentsController.stats);
-router5.get("/", validateRequest(paymentListQuerySchema), paymentsController.list);
-router5.get("/:id", validateRequest(paymentIdParamSchema), paymentsController.get);
-var paymentsRouter = router5;
+router6.get("/stats", paymentsController.stats);
+router6.get("/", validateRequest(paymentListQuerySchema), paymentsController.list);
+router6.get("/:id", validateRequest(paymentIdParamSchema), paymentsController.get);
+var paymentsRouter = router6;
 
 // src/modules/services/services.route.ts
-import { Router as Router6 } from "express";
+import { Router as Router7 } from "express";
 
 // src/modules/services/services.controller.ts
-import status14 from "http-status";
+import status16 from "http-status";
 
 // src/modules/services/services.service.ts
-import status13 from "http-status";
+import status15 from "http-status";
 
 // src/utils/slug.ts
 function slugify(value) {
@@ -3608,7 +4305,7 @@ var getService = async (idOrSlug) => {
     },
     include: serviceInclude2
   });
-  if (!service) throw new AppError_default(status13.NOT_FOUND, "Service not found.");
+  if (!service) throw new AppError_default(status15.NOT_FOUND, "Service not found.");
   return toService(service);
 };
 var listMyServices = async (providerId) => {
@@ -3621,14 +4318,14 @@ var listMyServices = async (providerId) => {
 };
 var assertCategory = async (categoryId) => {
   const category = await prisma.category.findFirst({ where: { id: categoryId, isActive: true } });
-  if (!category) throw new AppError_default(status13.BAD_REQUEST, "Category not found.");
+  if (!category) throw new AppError_default(status15.BAD_REQUEST, "Category not found.");
   return category;
 };
 var createService = async (providerId, input) => {
   const provider = await prisma.user.findUnique({ where: { id: providerId } });
-  if (!provider) throw new AppError_default(status13.NOT_FOUND, "Account not found.");
+  if (!provider) throw new AppError_default(status15.NOT_FOUND, "Account not found.");
   if (provider.appRole !== "PROVIDER") {
-    throw new AppError_default(status13.FORBIDDEN, "Provider access is required.");
+    throw new AppError_default(status15.FORBIDDEN, "Provider access is required.");
   }
   await assertCategory(input.categoryId);
   const service = await prisma.$transaction(async (tx) => {
@@ -3655,9 +4352,9 @@ var createService = async (providerId, input) => {
 };
 var updateService = async (providerId, serviceId, input) => {
   const existing = await prisma.service.findUnique({ where: { id: serviceId } });
-  if (!existing) throw new AppError_default(status13.NOT_FOUND, "Service not found.");
+  if (!existing) throw new AppError_default(status15.NOT_FOUND, "Service not found.");
   if (existing.providerId !== providerId) {
-    throw new AppError_default(status13.FORBIDDEN, "You can only edit your own services.");
+    throw new AppError_default(status15.FORBIDDEN, "You can only edit your own services.");
   }
   await assertCategory(input.categoryId);
   const updated = await prisma.$transaction(async (tx) => {
@@ -3683,9 +4380,9 @@ var updateService = async (providerId, serviceId, input) => {
 };
 var deleteService = async (providerId, serviceId) => {
   const existing = await prisma.service.findUnique({ where: { id: serviceId } });
-  if (!existing) throw new AppError_default(status13.NOT_FOUND, "Service not found.");
+  if (!existing) throw new AppError_default(status15.NOT_FOUND, "Service not found.");
   if (existing.providerId !== providerId) {
-    throw new AppError_default(status13.FORBIDDEN, "You can only delete your own services.");
+    throw new AppError_default(status15.FORBIDDEN, "You can only delete your own services.");
   }
   const blocking = await prisma.booking.findFirst({
     where: {
@@ -3696,7 +4393,7 @@ var deleteService = async (providerId, serviceId) => {
   });
   if (blocking) {
     throw new AppError_default(
-      status13.CONFLICT,
+      status15.CONFLICT,
       `This service has an open booking (${blocking.ref}). Resolve it before deleting the service.`
     );
   }
@@ -3717,7 +4414,7 @@ var servicesService = {
 var list4 = catchAsync(async (req, res) => {
   const result = await servicesService.listServices(req.query);
   sendResponse(res, {
-    status: status14.OK,
+    status: status16.OK,
     success: true,
     message: "Services retrieved successfully.",
     data: result.items,
@@ -3728,7 +4425,7 @@ var featured = catchAsync(async (req, res) => {
   const { limit: limit2 } = req.query;
   const services = await servicesService.featuredServices(limit2);
   sendResponse(res, {
-    status: status14.OK,
+    status: status16.OK,
     success: true,
     message: "Featured services retrieved successfully.",
     data: services,
@@ -3738,7 +4435,7 @@ var featured = catchAsync(async (req, res) => {
 var get4 = catchAsync(async (req, res) => {
   const service = await servicesService.getService(String(req.params.id));
   sendResponse(res, {
-    status: status14.OK,
+    status: status16.OK,
     success: true,
     message: "Service retrieved successfully.",
     data: service
@@ -3747,7 +4444,7 @@ var get4 = catchAsync(async (req, res) => {
 var mine = catchAsync(async (req, res) => {
   const services = await servicesService.listMyServices(req.user.userId);
   sendResponse(res, {
-    status: status14.OK,
+    status: status16.OK,
     success: true,
     message: "Your services retrieved successfully.",
     data: services,
@@ -3757,7 +4454,7 @@ var mine = catchAsync(async (req, res) => {
 var create2 = catchAsync(async (req, res) => {
   const service = await servicesService.createService(req.user.userId, req.body);
   sendResponse(res, {
-    status: status14.CREATED,
+    status: status16.CREATED,
     success: true,
     message: "Service created successfully.",
     data: service
@@ -3770,7 +4467,7 @@ var update = catchAsync(async (req, res) => {
     req.body
   );
   sendResponse(res, {
-    status: status14.OK,
+    status: status16.OK,
     success: true,
     message: "Service updated successfully.",
     data: service
@@ -3779,7 +4476,7 @@ var update = catchAsync(async (req, res) => {
 var remove = catchAsync(async (req, res) => {
   const result = await servicesService.deleteService(req.user.userId, String(req.params.id));
   sendResponse(res, {
-    status: status14.OK,
+    status: status16.OK,
     success: true,
     message: "Service deleted successfully.",
     data: result
@@ -3796,8 +4493,8 @@ var servicesController = {
 };
 
 // src/modules/services/services.validation.ts
-import { z as z6 } from "zod";
-var areasField = z6.preprocess(
+import { z as z7 } from "zod";
+var areasField = z7.preprocess(
   (value) => {
     if (value === void 0 || value === null) return ["Dhaka"];
     if (typeof value === "string") {
@@ -3809,11 +4506,11 @@ var areasField = z6.preprocess(
     }
     return value;
   },
-  z6.array(
-    z6.string().min(2, "Each area must be at least 2 characters.").max(60, "Keep each area under 60 characters.")
+  z7.array(
+    z7.string().min(2, "Each area must be at least 2 characters.").max(60, "Keep each area under 60 characters.")
   ).min(1, "Add at least one area you cover.").max(12, "List up to 12 areas.").default(["Dhaka"])
 );
-var highlightsField = z6.preprocess(
+var highlightsField = z7.preprocess(
   (value) => {
     if (value === void 0 || value === null) return [];
     if (typeof value === "string") {
@@ -3824,103 +4521,103 @@ var highlightsField = z6.preprocess(
     }
     return value;
   },
-  z6.array(z6.string().max(90, "Keep each highlight under 90 characters.")).max(8, "Add up to 8 highlights.").default([])
+  z7.array(z7.string().max(90, "Keep each highlight under 90 characters.")).max(8, "Add up to 8 highlights.").default([])
 );
-var serviceBodySchema = z6.object({
-  title: z6.string({ error: "Give the service a clear title." }).trim().min(4, "Give the service a clear title of at least 4 characters.").max(80, "Keep the title under 80 characters."),
-  categoryId: z6.string({ error: "Choose a category." }).trim().min(1, "Choose the category this service belongs to."),
-  description: z6.string({ error: "Describe the service." }).trim().min(20, "Describe the service in at least 20 characters so customers know what's included.").max(1200, "Keep the description under 1,200 characters."),
-  price: z6.coerce.number({ error: "Enter a valid price." }).refine((value) => Number.isFinite(value), "Enter a valid price.").refine((value) => Number.isInteger(value), "Use a whole number, like 2500.").min(100, "Price must be at least \u09F3100.").max(5e5, "Keep the price at or under \u09F35,00,000."),
-  duration: z6.coerce.number({ error: "Choose how long a visit takes." }).int("Choose a whole number of minutes.").min(30, "Duration must be at least 30 minutes.").max(720, "Keep the duration at or under 12 hours."),
+var serviceBodySchema = z7.object({
+  title: z7.string({ error: "Give the service a clear title." }).trim().min(4, "Give the service a clear title of at least 4 characters.").max(80, "Keep the title under 80 characters."),
+  categoryId: z7.string({ error: "Choose a category." }).trim().min(1, "Choose the category this service belongs to."),
+  description: z7.string({ error: "Describe the service." }).trim().min(20, "Describe the service in at least 20 characters so customers know what's included.").max(1200, "Keep the description under 1,200 characters."),
+  price: z7.coerce.number({ error: "Enter a valid price." }).refine((value) => Number.isFinite(value), "Enter a valid price.").refine((value) => Number.isInteger(value), "Use a whole number, like 2500.").min(100, "Price must be at least \u09F3100.").max(5e5, "Keep the price at or under \u09F35,00,000."),
+  duration: z7.coerce.number({ error: "Choose how long a visit takes." }).int("Choose a whole number of minutes.").min(30, "Duration must be at least 30 minutes.").max(720, "Keep the duration at or under 12 hours."),
   areas: areasField,
   highlights: highlightsField,
-  image: z6.string().trim().max(500, "Keep the image URL under 500 characters.").refine((value) => value === "" || /^https?:\/\//.test(value) || value.startsWith("/"), {
+  image: z7.string().trim().max(500, "Keep the image URL under 500 characters.").refine((value) => value === "" || /^https?:\/\//.test(value) || value.startsWith("/"), {
     message: "Use a full https:// image URL or a local path starting with /."
   }).optional().default(""),
-  status: z6.enum(["ACTIVE", "INACTIVE"], { error: "Status must be ACTIVE or INACTIVE." }).optional().default("ACTIVE")
+  status: z7.enum(["ACTIVE", "INACTIVE"], { error: "Status must be ACTIVE or INACTIVE." }).optional().default("ACTIVE")
 });
-var createServiceSchema = z6.object({ body: serviceBodySchema });
-var updateServiceSchema = z6.object({ body: serviceBodySchema });
-var optionalNumber2 = (label) => z6.preprocess(
+var createServiceSchema = z7.object({ body: serviceBodySchema });
+var updateServiceSchema = z7.object({ body: serviceBodySchema });
+var optionalNumber2 = (label) => z7.preprocess(
   (value) => value === "" || value === void 0 || value === null ? void 0 : value,
-  z6.coerce.number({ error: `${label} must be a number.` }).min(0, `${label} cannot be negative.`).optional()
+  z7.coerce.number({ error: `${label} must be a number.` }).min(0, `${label} cannot be negative.`).optional()
 );
-var serviceListQuerySchema = z6.object({
-  query: z6.object({
-    search: z6.string().trim().max(120).optional(),
-    category: z6.string().trim().max(120).optional(),
-    providerId: z6.string().trim().max(120).optional(),
+var serviceListQuerySchema = z7.object({
+  query: z7.object({
+    search: z7.string().trim().max(120).optional(),
+    category: z7.string().trim().max(120).optional(),
+    providerId: z7.string().trim().max(120).optional(),
     minPrice: optionalNumber2("Minimum price"),
     maxPrice: optionalNumber2("Maximum price"),
-    area: z6.string().trim().max(80).optional(),
-    sort: z6.enum(["newest", "price-asc", "price-desc", "rating"]).optional().default("newest"),
-    page: z6.coerce.number().int().min(1).optional().default(1),
-    limit: z6.coerce.number().int().min(1).max(50).optional().default(6)
+    area: z7.string().trim().max(80).optional(),
+    sort: z7.enum(["newest", "price-asc", "price-desc", "rating"]).optional().default("newest"),
+    page: z7.coerce.number().int().min(1).optional().default(1),
+    limit: z7.coerce.number().int().min(1).max(50).optional().default(6)
   })
 });
-var featuredQuerySchema = z6.object({
-  query: z6.object({
-    limit: z6.coerce.number().int().min(1).max(24).optional().default(6)
+var featuredQuerySchema = z7.object({
+  query: z7.object({
+    limit: z7.coerce.number().int().min(1).max(24).optional().default(6)
   })
 });
-var serviceIdParamSchema = z6.object({
-  params: z6.object({
-    id: z6.string().trim().min(1, "Service identifier is required.")
+var serviceIdParamSchema = z7.object({
+  params: z7.object({
+    id: z7.string().trim().min(1, "Service identifier is required.")
   })
 });
-var updateServiceRequestSchema = z6.object({
-  params: z6.object({
-    id: z6.string().trim().min(1, "Service identifier is required.")
+var updateServiceRequestSchema = z7.object({
+  params: z7.object({
+    id: z7.string().trim().min(1, "Service identifier is required.")
   }),
   body: serviceBodySchema
 });
 
 // src/modules/services/services.route.ts
-var router6 = Router6();
-router6.get("/featured", validateRequest(featuredQuerySchema), servicesController.featured);
-router6.get("/", validateRequest(serviceListQuerySchema), servicesController.list);
-router6.get("/mine", checkAuth(AppRole.PROVIDER), servicesController.mine);
-router6.post(
+var router7 = Router7();
+router7.get("/featured", validateRequest(featuredQuerySchema), servicesController.featured);
+router7.get("/", validateRequest(serviceListQuerySchema), servicesController.list);
+router7.get("/mine", checkAuth(AppRole.PROVIDER), servicesController.mine);
+router7.post(
   "/",
   checkAuth(AppRole.PROVIDER),
   denyReadOnly,
   validateRequest(createServiceSchema),
   servicesController.create
 );
-router6.get("/:id", validateRequest(serviceIdParamSchema), servicesController.get);
-router6.patch(
+router7.get("/:id", validateRequest(serviceIdParamSchema), servicesController.get);
+router7.patch(
   "/:id",
   checkAuth(AppRole.PROVIDER),
   denyReadOnly,
   validateRequest(updateServiceRequestSchema),
   servicesController.update
 );
-router6.delete(
+router7.delete(
   "/:id",
   checkAuth(AppRole.PROVIDER),
   denyReadOnly,
   validateRequest(serviceIdParamSchema),
   servicesController.remove
 );
-var servicesRouter = router6;
+var servicesRouter = router7;
 
 // src/modules/uploads/uploads.route.ts
-import { Router as Router7 } from "express";
+import { Router as Router8 } from "express";
 import multer from "multer";
-import status17 from "http-status";
+import status19 from "http-status";
 
 // src/modules/uploads/uploads.controller.ts
-import status16 from "http-status";
+import status18 from "http-status";
 
 // src/modules/uploads/uploads.service.ts
-import status15 from "http-status";
+import status17 from "http-status";
 async function uploadImageToImgbb(file) {
   if (!file) {
-    throw new AppError_default(status15.BAD_REQUEST, "Choose an image file to upload.");
+    throw new AppError_default(status17.BAD_REQUEST, "Choose an image file to upload.");
   }
   if (!envVars.IMGBB_API_KEY) {
     throw new AppError_default(
-      status15.SERVICE_UNAVAILABLE,
+      status17.SERVICE_UNAVAILABLE,
       "Image uploads are not configured. Add IMGBB_API_KEY to the server environment."
     );
   }
@@ -3940,7 +4637,7 @@ async function uploadImageToImgbb(file) {
   } catch (error) {
     console.error("[imgbb] Upload request failed:", error instanceof Error ? error.message : error);
     throw new AppError_default(
-      status15.BAD_GATEWAY,
+      status17.BAD_GATEWAY,
       "Could not reach ImgBB. Check your connection and try again."
     );
   }
@@ -3948,13 +4645,13 @@ async function uploadImageToImgbb(file) {
   try {
     payload = await response.json();
   } catch {
-    throw new AppError_default(status15.BAD_GATEWAY, "ImgBB returned an unreadable response.");
+    throw new AppError_default(status17.BAD_GATEWAY, "ImgBB returned an unreadable response.");
   }
   if (!response.ok || !payload.success || !payload.data?.url) {
     const detail = payload.error?.message ? ` (${payload.error.message})` : "";
     console.error("[imgbb] Upload rejected:", response.status, payload.error?.message ?? "");
     throw new AppError_default(
-      status15.BAD_GATEWAY,
+      status17.BAD_GATEWAY,
       `ImgBB could not store the image${detail}. Check IMGBB_API_KEY and try again.`
     );
   }
@@ -3974,7 +4671,7 @@ async function uploadImageToImgbb(file) {
 var image = catchAsync(async (req, res) => {
   const result = await uploadImageToImgbb(req.file);
   sendResponse(res, {
-    status: status16.CREATED,
+    status: status18.CREATED,
     success: true,
     message: "Image uploaded successfully.",
     data: result
@@ -4001,7 +4698,7 @@ var upload = multer({
     if (!ALLOWED_MIME_TYPES.has(file.mimetype.toLowerCase())) {
       callback(
         new AppError_default(
-          status17.BAD_REQUEST,
+          status19.BAD_REQUEST,
           "Upload a JPG, PNG, WebP, GIF or AVIF image."
         )
       );
@@ -4016,34 +4713,34 @@ function singleImage(req, res, next) {
     if (error instanceof AppError_default) return next(error);
     if (error instanceof multer.MulterError) {
       if (error.code === "LIMIT_FILE_SIZE") {
-        return next(new AppError_default(status17.BAD_REQUEST, "Image must be 5 MB or smaller."));
+        return next(new AppError_default(status19.BAD_REQUEST, "Image must be 5 MB or smaller."));
       }
       if (error.code === "LIMIT_UNEXPECTED_FILE") {
-        return next(new AppError_default(status17.BAD_REQUEST, "Attach one image using the 'image' field."));
+        return next(new AppError_default(status19.BAD_REQUEST, "Attach one image using the 'image' field."));
       }
-      return next(new AppError_default(status17.BAD_REQUEST, error.message));
+      return next(new AppError_default(status19.BAD_REQUEST, error.message));
     }
     return next(error);
   });
 }
-var router7 = Router7();
-router7.post("/image", checkAuth(), denyReadOnly, singleImage, uploadsController.image);
-var uploadsRouter = router7;
+var router8 = Router8();
+router8.post("/image", checkAuth(), denyReadOnly, singleImage, uploadsController.image);
+var uploadsRouter = router8;
 
 // src/modules/users/users.route.ts
-import { Router as Router8 } from "express";
+import { Router as Router9 } from "express";
 
 // src/modules/users/users.controller.ts
-import status19 from "http-status";
+import status21 from "http-status";
 
 // src/modules/users/users.service.ts
-import status18 from "http-status";
+import status20 from "http-status";
 async function requireActiveUser(userId) {
   const user = await prisma.user.findUnique({ where: { id: userId } });
-  if (!user) throw new AppError_default(status18.NOT_FOUND, "Account not found.");
+  if (!user) throw new AppError_default(status20.NOT_FOUND, "Account not found.");
   if (user.banned) {
     throw new AppError_default(
-      status18.FORBIDDEN,
+      status20.FORBIDDEN,
       "This account has been blocked. Contact support@availcore.com for help."
     );
   }
@@ -4070,11 +4767,11 @@ var changePassword = async (userId, input) => {
   });
   const matches = await verifyPassword(input.currentPassword, account?.password);
   if (!account || !matches) {
-    throw new AppError_default(status18.BAD_REQUEST, "Your current password is incorrect.");
+    throw new AppError_default(status20.BAD_REQUEST, "Your current password is incorrect.");
   }
   if (input.currentPassword === input.newPassword) {
     throw new AppError_default(
-      status18.BAD_REQUEST,
+      status20.BAD_REQUEST,
       "Choose a new password that is different from your current one."
     );
   }
@@ -4085,7 +4782,7 @@ var changePassword = async (userId, input) => {
 var beginTotpSetup = async (userId) => {
   const user = await requireActiveUser(userId);
   if (user.twoFactorEnabled) {
-    throw new AppError_default(status18.BAD_REQUEST, "Two-factor authentication is already on.");
+    throw new AppError_default(status20.BAD_REQUEST, "Two-factor authentication is already on.");
   }
   const secret = generateTotpSecret();
   const expiresAt = new Date(Date.now() + envVars.TOTP_PENDING_EXPIRES_MINUTES * 60 * 1e3);
@@ -4103,14 +4800,14 @@ var beginTotpSetup = async (userId) => {
 var confirmTotpSetup = async (userId, code) => {
   const user = await requireActiveUser(userId);
   if (user.twoFactorEnabled) {
-    throw new AppError_default(status18.BAD_REQUEST, "Two-factor authentication is already on.");
+    throw new AppError_default(status20.BAD_REQUEST, "Two-factor authentication is already on.");
   }
   if (!user.totpPendingSecret || !user.totpPendingExpiresAt || user.totpPendingExpiresAt.getTime() < Date.now()) {
-    throw new AppError_default(status18.BAD_REQUEST, "Your setup session has expired. Start again.");
+    throw new AppError_default(status20.BAD_REQUEST, "Your setup session has expired. Start again.");
   }
   if (!verifyTotp(user.totpPendingSecret, code)) {
     throw new AppError_default(
-      status18.BAD_REQUEST,
+      status20.BAD_REQUEST,
       "That code did not match. Check your authenticator and try again."
     );
   }
@@ -4128,10 +4825,10 @@ var confirmTotpSetup = async (userId, code) => {
 var disableTotp = async (userId, code) => {
   const user = await requireActiveUser(userId);
   if (!user.twoFactorEnabled || !user.totpSecret) {
-    throw new AppError_default(status18.BAD_REQUEST, "Two-factor authentication is already off.");
+    throw new AppError_default(status20.BAD_REQUEST, "Two-factor authentication is already off.");
   }
   if (!verifyTotp(user.totpSecret, code)) {
-    throw new AppError_default(status18.BAD_REQUEST, "That code is not valid. Try again.");
+    throw new AppError_default(status20.BAD_REQUEST, "That code is not valid. Try again.");
   }
   const updated = await prisma.user.update({
     where: { id: userId },
@@ -4157,7 +4854,7 @@ var usersService = {
 var getMe3 = catchAsync(async (req, res) => {
   const user = await usersService.getMe(req.user.userId);
   sendResponse(res, {
-    status: status19.OK,
+    status: status21.OK,
     success: true,
     message: "Profile retrieved successfully.",
     data: { user }
@@ -4166,7 +4863,7 @@ var getMe3 = catchAsync(async (req, res) => {
 var updateMe = catchAsync(async (req, res) => {
   const user = await usersService.updateProfile(req.user.userId, req.body);
   sendResponse(res, {
-    status: status19.OK,
+    status: status21.OK,
     success: true,
     message: "Profile updated successfully.",
     data: { user }
@@ -4175,7 +4872,7 @@ var updateMe = catchAsync(async (req, res) => {
 var changePassword2 = catchAsync(async (req, res) => {
   const result = await usersService.changePassword(req.user.userId, req.body);
   sendResponse(res, {
-    status: status19.OK,
+    status: status21.OK,
     success: true,
     message: "Password updated successfully.",
     data: result
@@ -4184,7 +4881,7 @@ var changePassword2 = catchAsync(async (req, res) => {
 var beginTotpSetup2 = catchAsync(async (req, res) => {
   const result = await usersService.beginTotpSetup(req.user.userId);
   sendResponse(res, {
-    status: status19.OK,
+    status: status21.OK,
     success: true,
     message: "Scan or copy the setup key, then confirm with a 6-digit code.",
     data: result
@@ -4193,7 +4890,7 @@ var beginTotpSetup2 = catchAsync(async (req, res) => {
 var confirmTotpSetup2 = catchAsync(async (req, res) => {
   const user = await usersService.confirmTotpSetup(req.user.userId, req.body.code);
   sendResponse(res, {
-    status: status19.OK,
+    status: status21.OK,
     success: true,
     message: "Two-factor authentication is now on.",
     data: { user }
@@ -4202,7 +4899,7 @@ var confirmTotpSetup2 = catchAsync(async (req, res) => {
 var disableTotp2 = catchAsync(async (req, res) => {
   const user = await usersService.disableTotp(req.user.userId, req.body.code);
   sendResponse(res, {
-    status: status19.OK,
+    status: status21.OK,
     success: true,
     message: "Two-factor authentication is now off.",
     data: { user }
@@ -4218,65 +4915,66 @@ var usersController = {
 };
 
 // src/modules/users/users.validation.ts
-import { z as z7 } from "zod";
-var imageField = z7.string().trim().max(500, "Keep the image URL under 500 characters.").refine((value) => value === "" || /^https?:\/\//.test(value) || value.startsWith("/"), {
+import { z as z8 } from "zod";
+var imageField = z8.string().trim().max(500, "Keep the image URL under 500 characters.").refine((value) => value === "" || /^https?:\/\//.test(value) || value.startsWith("/"), {
   message: "Use a full https:// image URL or a local path starting with /."
 });
-var totpCode = z7.string({ error: "Enter the 6-digit code." }).trim().regex(/^\d{6}$/, "Enter the 6-digit code from your authenticator app.");
-var updateProfileSchema = z7.object({
-  body: z7.object({
-    name: z7.string().trim().min(2, "Enter your full name.").max(60, "Keep your name under 60 characters.").optional(),
-    phone: z7.string().trim().max(20, "Keep the phone number under 20 characters.").refine((value) => value === "" || /^[+0-9()\-\s]{7,20}$/.test(value), {
+var totpCode = z8.string({ error: "Enter the 6-digit code." }).trim().regex(/^\d{6}$/, "Enter the 6-digit code from your authenticator app.");
+var updateProfileSchema = z8.object({
+  body: z8.object({
+    name: z8.string().trim().min(2, "Enter your full name.").max(60, "Keep your name under 60 characters.").optional(),
+    phone: z8.string().trim().max(20, "Keep the phone number under 20 characters.").refine((value) => value === "" || /^[+0-9()\-\s]{7,20}$/.test(value), {
       message: "Use a valid phone number, like +880 1712-345678."
     }).optional(),
-    address: z7.string().trim().max(240, "Keep the address under 240 characters.").optional(),
+    address: z8.string().trim().max(240, "Keep the address under 240 characters.").optional(),
     image: imageField.optional()
   })
 });
-var changePasswordSchema = z7.object({
-  body: z7.object({
-    currentPassword: z7.string({ error: "Enter your current password." }).min(1, "Enter your current password."),
-    newPassword: z7.string({ error: "Enter a new password." }).min(8, "Use at least 8 characters.").max(72, "Keep your password under 72 characters.").regex(/[A-Za-z]/, "Include at least one letter.").regex(/\d/, "Include at least one number.")
+var changePasswordSchema = z8.object({
+  body: z8.object({
+    currentPassword: z8.string({ error: "Enter your current password." }).min(1, "Enter your current password."),
+    newPassword: z8.string({ error: "Enter a new password." }).min(8, "Use at least 8 characters.").max(72, "Keep your password under 72 characters.").regex(/[A-Za-z]/, "Include at least one letter.").regex(/\d/, "Include at least one number.")
   })
 });
-var totpCodeSchema = z7.object({
-  body: z7.object({ code: totpCode })
+var totpCodeSchema = z8.object({
+  body: z8.object({ code: totpCode })
 });
 
 // src/modules/users/users.route.ts
-var router8 = Router8();
-router8.use(checkAuth());
-router8.get("/me", usersController.getMe);
-router8.patch("/me", denyReadOnly, validateRequest(updateProfileSchema), usersController.updateMe);
-router8.patch(
+var router9 = Router9();
+router9.use(checkAuth());
+router9.get("/me", usersController.getMe);
+router9.patch("/me", denyReadOnly, validateRequest(updateProfileSchema), usersController.updateMe);
+router9.patch(
   "/me/password",
   denyReadOnly,
   validateRequest(changePasswordSchema),
   usersController.changePassword
 );
-router8.post("/me/2fa/setup", denyReadOnly, usersController.beginTotpSetup);
-router8.post("/me/2fa/confirm", denyReadOnly, validateRequest(totpCodeSchema), usersController.confirmTotpSetup);
-router8.post("/me/2fa/disable", denyReadOnly, validateRequest(totpCodeSchema), usersController.disableTotp);
-var usersRouter = router8;
+router9.post("/me/2fa/setup", denyReadOnly, usersController.beginTotpSetup);
+router9.post("/me/2fa/confirm", denyReadOnly, validateRequest(totpCodeSchema), usersController.confirmTotpSetup);
+router9.post("/me/2fa/disable", denyReadOnly, validateRequest(totpCodeSchema), usersController.disableTotp);
+var usersRouter = router9;
 
 // src/index.ts
-var router9 = Router9();
-router9.get("/health", (_req, res) => {
+var router10 = Router10();
+router10.get("/health", (_req, res) => {
   res.status(200).json({
     success: true,
     message: "AvailCore API is healthy",
     data: { status: "ok", timestamp: (/* @__PURE__ */ new Date()).toISOString() }
   });
 });
-router9.use("/auth", authRouter);
-router9.use("/users", usersRouter);
-router9.use("/categories", categoriesRouter);
-router9.use("/services", servicesRouter);
-router9.use("/bookings", bookingsRouter);
-router9.use("/payments", paymentsRouter);
-router9.use("/uploads", uploadsRouter);
-router9.use("/admin", adminRouter);
-var indexRouter = router9;
+router10.use("/auth", authRouter);
+router10.use("/users", usersRouter);
+router10.use("/categories", categoriesRouter);
+router10.use("/services", servicesRouter);
+router10.use("/bookings", bookingsRouter);
+router10.use("/payments", paymentsRouter);
+router10.use("/uploads", uploadsRouter);
+router10.use("/chat", chatRouter);
+router10.use("/admin", adminRouter);
+var indexRouter = router10;
 
 // src/lib/auth.ts
 import { betterAuth } from "better-auth";
@@ -4311,15 +5009,15 @@ var auth = betterAuth({
 });
 
 // src/middleware/globalErrorHandler.ts
-import status22 from "http-status";
-import z8 from "zod";
+import status24 from "http-status";
+import z9 from "zod";
 import jwt2 from "jsonwebtoken";
 
 // src/errorHelpers/handleZodError.ts
-import status20 from "http-status";
+import status22 from "http-status";
 var handleZodError = (err) => {
-  const statusCode = status20.BAD_REQUEST;
-  const message = "Validation failed. Please check the highlighted fields.";
+  const statusCode = status22.BAD_REQUEST;
+  const message2 = "Validation failed. Please check the highlighted fields.";
   const errorSources = [];
   err.issues.forEach((issue) => {
     errorSources.push({
@@ -4329,7 +5027,7 @@ var handleZodError = (err) => {
   });
   return {
     success: false,
-    message,
+    message: message2,
     errorSources,
     statusCode
   };
@@ -4337,7 +5035,7 @@ var handleZodError = (err) => {
 
 // src/config/cloudinary.config.ts
 import { v2 as cloudinary } from "cloudinary";
-import status21 from "http-status";
+import status23 from "http-status";
 cloudinary.config({
   cloud_name: envVars.CLOUDINARY.CLOUDINARY_CLOUD_NAME,
   api_key: envVars.CLOUDINARY.CLOUDINARY_API_KEY,
@@ -4357,7 +5055,7 @@ var deleteFileFromCloudinary = async (url) => {
     }
   } catch (error) {
     console.error("Error deleting file from Cloudinary:", error);
-    throw new AppError_default(status21.INTERNAL_SERVER_ERROR, "Failed to delete file from Cloudinary");
+    throw new AppError_default(status23.INTERNAL_SERVER_ERROR, "Failed to delete file from Cloudinary");
   }
 };
 
@@ -4377,68 +5075,68 @@ var globalErrorHandler = async (err, req, res, _next) => {
     console.error("Failed to clean up uploaded files:", cleanupError);
   }
   let errorSources = [];
-  let statusCode = status22.INTERNAL_SERVER_ERROR;
-  let message = "Internal Server Error";
+  let statusCode = status24.INTERNAL_SERVER_ERROR;
+  let message2 = "Internal Server Error";
   let stack = void 0;
   const isPrismaKnownError = (error) => typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" && String(error.code).startsWith("P");
-  if (err instanceof z8.ZodError) {
+  if (err instanceof z9.ZodError) {
     const simplifiedError = handleZodError(err);
     statusCode = simplifiedError.statusCode;
-    message = simplifiedError.message;
+    message2 = simplifiedError.message;
     errorSources = [...simplifiedError.errorSources];
     stack = err.stack;
   } else if (err instanceof AppError_default) {
     statusCode = err.statusCode;
-    message = err.message;
+    message2 = err.message;
     stack = err.stack;
     errorSources = [{ path: "", message: err.message }];
   } else if (err instanceof jwt2.TokenExpiredError) {
-    statusCode = status22.UNAUTHORIZED;
-    message = "Your session has expired. Please log in again.";
-    errorSources = [{ path: "", message }];
+    statusCode = status24.UNAUTHORIZED;
+    message2 = "Your session has expired. Please log in again.";
+    errorSources = [{ path: "", message: message2 }];
   } else if (err instanceof jwt2.JsonWebTokenError) {
-    statusCode = status22.UNAUTHORIZED;
-    message = "Invalid authentication token. Please log in again.";
-    errorSources = [{ path: "", message }];
+    statusCode = status24.UNAUTHORIZED;
+    message2 = "Invalid authentication token. Please log in again.";
+    errorSources = [{ path: "", message: message2 }];
   } else if (isPrismaKnownError(err)) {
     stack = err instanceof Error ? err.stack : void 0;
     if (err.code === "P2002") {
-      statusCode = status22.CONFLICT;
+      statusCode = status24.CONFLICT;
       const target = Array.isArray(err.meta?.target) ? err.meta.target.join(", ") : "record";
-      message = `A record with this ${target} already exists.`;
-      errorSources = [{ path: typeof err.meta?.target === "string" ? err.meta.target : "", message }];
+      message2 = `A record with this ${target} already exists.`;
+      errorSources = [{ path: typeof err.meta?.target === "string" ? err.meta.target : "", message: message2 }];
     } else if (err.code === "P2025") {
-      statusCode = status22.NOT_FOUND;
-      message = "The requested record was not found.";
-      errorSources = [{ path: "", message }];
+      statusCode = status24.NOT_FOUND;
+      message2 = "The requested record was not found.";
+      errorSources = [{ path: "", message: message2 }];
     } else if (err.code === "P2003") {
-      statusCode = status22.BAD_REQUEST;
-      message = "This record is still referenced by other data and cannot be changed.";
-      errorSources = [{ path: "", message }];
+      statusCode = status24.BAD_REQUEST;
+      message2 = "This record is still referenced by other data and cannot be changed.";
+      errorSources = [{ path: "", message: message2 }];
     } else {
-      statusCode = status22.BAD_REQUEST;
-      message = "The database rejected this request.";
-      errorSources = [{ path: "", message }];
+      statusCode = status24.BAD_REQUEST;
+      message2 = "The database rejected this request.";
+      errorSources = [{ path: "", message: message2 }];
     }
   } else if (err instanceof SyntaxError && "status" in err && err.status === 400) {
-    statusCode = status22.BAD_REQUEST;
-    message = "Malformed JSON in the request body.";
-    errorSources = [{ path: "", message }];
+    statusCode = status24.BAD_REQUEST;
+    message2 = "Malformed JSON in the request body.";
+    errorSources = [{ path: "", message: message2 }];
   } else if (err instanceof Error) {
-    statusCode = status22.INTERNAL_SERVER_ERROR;
-    message = err.message || "Internal Server Error";
+    statusCode = status24.INTERNAL_SERVER_ERROR;
+    message2 = err.message || "Internal Server Error";
     stack = err.stack;
-    errorSources = [{ path: "", message }];
+    errorSources = [{ path: "", message: message2 }];
   }
   void prisma;
   if (statusCode >= 500) {
-    console.error("[error]", statusCode, message, err);
+    console.error("[error]", statusCode, message2, err);
   } else if (envVars.NODE_ENV === "development") {
-    console.warn(`[error] ${statusCode} ${message} (${req.method} ${req.originalUrl})`);
+    console.warn(`[error] ${statusCode} ${message2} (${req.method} ${req.originalUrl})`);
   }
   const errorResponse = {
     success: false,
-    message,
+    message: message2,
     errorSources,
     ...envVars.NODE_ENV === "development" ? { error: err, stack } : {}
   };
@@ -4512,7 +5210,7 @@ app.get("/", (_req, res) => {
 });
 app.use("/api/v1", indexRouter);
 app.use((req, _res, next) => {
-  next(new AppError_default(status23.NOT_FOUND, `Route not found: ${req.method} ${req.originalUrl}`));
+  next(new AppError_default(status25.NOT_FOUND, `Route not found: ${req.method} ${req.originalUrl}`));
 });
 app.use(globalErrorHandler);
 var app_default = app;
