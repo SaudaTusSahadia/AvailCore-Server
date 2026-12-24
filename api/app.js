@@ -1,3 +1,28 @@
+// src/app.ts
+import express from "express";
+import cors from "cors";
+import cookieParser from "cookie-parser";
+import helmet from "helmet";
+import { rateLimit } from "express-rate-limit";
+import { toNodeHandler } from "better-auth/node";
+import status25 from "http-status";
+
+// src/index.ts
+import { Router as Router10 } from "express";
+
+// src/modules/admin/admin.route.ts
+import { Router } from "express";
+
+// generated/prisma/enums.ts
+var AppRole = {
+  CUSTOMER: "CUSTOMER",
+  PROVIDER: "PROVIDER",
+  ADMIN: "ADMIN"
+};
+
+// src/middleware/checkAuth.ts
+import status from "http-status";
+
 // src/config/env.ts
 import dotenv from "dotenv";
 dotenv.config();
@@ -77,31 +102,6 @@ var envVars = {
   OpenRouter_API_KEY: optional("OpenRouter_API_KEY"),
   CHAT_AI_MODEL: optional("CHAT_AI_MODEL", "openai/gpt-oss-20b:free")
 };
-
-// src/app.ts
-import express from "express";
-import cors from "cors";
-import cookieParser from "cookie-parser";
-import helmet from "helmet";
-import { rateLimit } from "express-rate-limit";
-import { toNodeHandler } from "better-auth/node";
-import status25 from "http-status";
-
-// src/index.ts
-import { Router as Router10 } from "express";
-
-// src/modules/admin/admin.route.ts
-import { Router } from "express";
-
-// generated/prisma/enums.ts
-var AppRole = {
-  CUSTOMER: "CUSTOMER",
-  PROVIDER: "PROVIDER",
-  ADMIN: "ADMIN"
-};
-
-// src/middleware/checkAuth.ts
-import status from "http-status";
 
 // src/errorHelpers/AppError.ts
 var AppError = class extends Error {
@@ -5228,21 +5228,6 @@ app.use((req, _res, next) => {
 });
 app.use(globalErrorHandler);
 var app_default = app;
-
-// src/server.ts
-var PORT = envVars.PORT || 5e3;
-async function main() {
-  try {
-    await prisma.$connect();
-    console.log("Connected to the database successfully.");
-    app_default.listen(PORT, () => {
-      console.log(`Server is running on http://localhost:${PORT}`);
-      console.log(`API base URL: http://localhost:${PORT}/api/v1`);
-    });
-  } catch (error) {
-    console.error("An error occurred:", error);
-    await prisma.$disconnect();
-    process.exit(1);
-  }
-}
-main();
+export {
+  app_default as default
+};

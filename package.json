@@ -12,7 +12,7 @@
     "migrate": "npx prisma migrate dev",
     "generate": "npx prisma generate",
     "postinstall": "prisma generate",
-    "build": "prisma generate && tsup src/server.ts --format esm --platform node --target node20 --outDir api --external pg-native"
+    "build": "prisma generate && tsup src/app.ts --format esm --platform node --target node20 --outDir api --clean --external pg-native"
   },
   "keywords": [],
   "author": "",

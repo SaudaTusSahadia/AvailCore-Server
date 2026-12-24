@@ -6,7 +6,7 @@ import { rateLimit } from "express-rate-limit";
 import { toNodeHandler } from "better-auth/node";
 import status from "http-status";
 
-import { indexRouter } from ".";
+import { indexRouter } from "./index";
 import { envVars } from "./config/env";
 import AppError from "./errorHelpers/AppError";
 import { auth } from "./lib/auth";
