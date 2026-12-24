@@ -1,63 +1,31 @@
 import { betterAuth } from "better-auth";
-
 import { prismaAdapter } from "better-auth/adapters/prisma";
-
-import { admin, jwt } from "better-auth/plugins";
-
 import { prisma } from "./prisma";
 
-const isProduction = process.env.NODE_ENV === "production";
-
 export const auth = betterAuth({
-    appName: "AvailCore",
-
-    baseURL: process.env.BETTER_AUTH_URL,
-
     database: prismaAdapter(prisma, {
         provider: "postgresql",
     }),
-
-    trustedOrigins: [
-        process.env.CLIENT_URL!,
-    ],
-
     emailAndPassword: {
-        enabled: true,
-        minPasswordLength: 8,
+        enabled: true
     },
-
-    user: {
-        additionalFields: {
-            appRole: {
-                type: "string",
-                required: false,
-                defaultValue: "CUSTOMER",
-                input: false,
-            },
-        },
-    },
-
     session: {
         cookieCache: {
             enabled: true,
-            maxAge: 5 * 60,
+            maxAge: 5 * 60, // 5 minutes
         },
     },
-
     advanced: {
-        cookiePrefix: "availcore",
-
-        useSecureCookies: isProduction,
-
-        defaultCookieAttributes: {
-            sameSite: isProduction ? "none" : "lax",
-            secure: isProduction,
-            httpOnly: true,
+        cookiePrefix: "better-auth",
+        useSecureCookies: process.env.NODE_ENV === "production",
+        crossSubDomainCookies: {
+            enabled: false,
         },
-    },
-
-    plugins: [
-        admin(),
-        jwt(),
-    ],
+        disableCSRFCheck: true, 
+        defaultCookieAttributes: {
+            sameSite: "none",
+            secure: true,
+            httpOnly: false
+        }
+    }
 });
