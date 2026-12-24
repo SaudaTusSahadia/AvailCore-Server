@@ -44,20 +44,21 @@ const resendOtp = catchAsync(async (req: Request, res: Response) => {
 
 const verifyEmail = catchAsync(async (req: Request, res: Response) => {
     const result = await authService.verifyEmail(req.body as VerifyEmailBody);
-    issueSession(res, sessionSubject(result.user));
+    const { accessToken } = issueSession(res, sessionSubject(result.user));
     sendResponse(res, {
         status: status.OK,
         success: true,
         message: "Email verified. Welcome to AvailCore!",
-        data: result,
+        data: { ...result, accessToken },
     });
 });
 
 const login = catchAsync(async (req: Request, res: Response) => {
     const result = await authService.login(req.body as LoginBody);
 
+    let accessToken: string | undefined;
     if (result.status === "ok" || result.status === "unverified") {
-        issueSession(res, sessionSubject(result.user));
+        ({ accessToken } = issueSession(res, sessionSubject(result.user)));
     }
 
     const message =
@@ -67,40 +68,45 @@ const login = catchAsync(async (req: Request, res: Response) => {
               ? "Enter the 6-digit code from your authenticator app."
               : "Verify your email to finish signing in.";
 
-    sendResponse(res, { status: status.OK, success: true, message, data: result });
+    sendResponse(res, {
+        status: status.OK,
+        success: true,
+        message,
+        data: accessToken ? { ...result, accessToken } : result,
+    });
 });
 
 const demoLogin = catchAsync(async (req: Request, res: Response) => {
     const { role } = req.body as DemoLoginBody;
     const user = await authService.demoLogin(role);
-    issueSession(res, sessionSubject(user));
+    const { accessToken } = issueSession(res, sessionSubject(user));
     sendResponse(res, {
         status: status.OK,
         success: true,
         message: `Signed in to the ${role.toLowerCase()} demo account.`,
-        data: { status: "ok", user },
+        data: { status: "ok", user, accessToken },
     });
 });
 
 const googleDemo = catchAsync(async (_req: Request, res: Response) => {
     const user = await authService.googleDemoLogin();
-    issueSession(res, user);
+    const { accessToken } = issueSession(res, user);
     sendResponse(res, {
         status: status.OK,
         success: true,
         message: "Signed in with the Google demo account.",
-        data: { status: "ok", user: toPublicUser(user) },
+        data: { status: "ok", user: toPublicUser(user), accessToken },
     });
 });
 
 const verifyTotp = catchAsync(async (req: Request, res: Response) => {
     const { user } = await authService.verifyLoginTotp(req.body as VerifyTotpBody);
-    issueSession(res, user);
+    const { accessToken } = issueSession(res, user);
     sendResponse(res, {
         status: status.OK,
         success: true,
         message: "Two-factor verification complete.",
-        data: { status: "ok", user: toPublicUser(user) },
+        data: { status: "ok", user: toPublicUser(user), accessToken },
     });
 });
 

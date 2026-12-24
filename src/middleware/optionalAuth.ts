@@ -2,8 +2,8 @@ import { NextFunction, Request, Response } from "express";
 
 import { envVars } from "../config/env";
 import { prisma } from "../lib/prisma";
-import { cookieUtils } from "../utils/cookie";
 import { jwtUtils } from "../utils/jwt";
+import { extractAccessToken } from "./checkAuth";
 import type { AppRole } from "../../generated/prisma/enums";
 
 interface AccessTokenPayload {
@@ -18,7 +18,7 @@ interface AccessTokenPayload {
  */
 export const optionalAuth = async (req: Request, _res: Response, next: NextFunction) => {
     try {
-        const accessToken = cookieUtils.getCookie(req, "accessToken");
+        const accessToken = extractAccessToken(req);
         if (!accessToken) return next();
 
         const verifiedToken = jwtUtils.vefifyToken(accessToken, envVars.ACCESS_TOKEN_SECRET);

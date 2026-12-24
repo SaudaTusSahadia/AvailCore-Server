@@ -263,9 +263,17 @@ var denyReadOnly = (req, _res, next) => {
   }
   return next();
 };
+function extractAccessToken(req) {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  return cookieUtils.getCookie(req, "accessToken");
+}
 var checkAuth = (...allowedRoles) => async (req, _res, next) => {
   try {
-    const accessToken = cookieUtils.getCookie(req, "accessToken");
+    const accessToken = extractAccessToken(req);
     if (!accessToken) {
       throw new AppError_default(status.UNAUTHORIZED, "Unauthorized access! Please log in to continue.");
     }
@@ -1878,51 +1886,57 @@ var resendOtp = catchAsync(async (req, res) => {
 });
 var verifyEmail2 = catchAsync(async (req, res) => {
   const result = await authService.verifyEmail(req.body);
-  issueSession(res, sessionSubject(result.user));
+  const { accessToken } = issueSession(res, sessionSubject(result.user));
   sendResponse(res, {
     status: status6.OK,
     success: true,
     message: "Email verified. Welcome to AvailCore!",
-    data: result
+    data: { ...result, accessToken }
   });
 });
 var login2 = catchAsync(async (req, res) => {
   const result = await authService.login(req.body);
+  let accessToken;
   if (result.status === "ok" || result.status === "unverified") {
-    issueSession(res, sessionSubject(result.user));
+    ({ accessToken } = issueSession(res, sessionSubject(result.user)));
   }
   const message2 = result.status === "ok" ? "Signed in successfully." : result.status === "two-factor" ? "Enter the 6-digit code from your authenticator app." : "Verify your email to finish signing in.";
-  sendResponse(res, { status: status6.OK, success: true, message: message2, data: result });
+  sendResponse(res, {
+    status: status6.OK,
+    success: true,
+    message: message2,
+    data: accessToken ? { ...result, accessToken } : result
+  });
 });
 var demoLogin2 = catchAsync(async (req, res) => {
   const { role } = req.body;
   const user = await authService.demoLogin(role);
-  issueSession(res, sessionSubject(user));
+  const { accessToken } = issueSession(res, sessionSubject(user));
   sendResponse(res, {
     status: status6.OK,
     success: true,
     message: `Signed in to the ${role.toLowerCase()} demo account.`,
-    data: { status: "ok", user }
+    data: { status: "ok", user, accessToken }
   });
 });
 var googleDemo = catchAsync(async (_req, res) => {
   const user = await authService.googleDemoLogin();
-  issueSession(res, user);
+  const { accessToken } = issueSession(res, user);
   sendResponse(res, {
     status: status6.OK,
     success: true,
     message: "Signed in with the Google demo account.",
-    data: { status: "ok", user: toPublicUser(user) }
+    data: { status: "ok", user: toPublicUser(user), accessToken }
   });
 });
 var verifyTotp2 = catchAsync(async (req, res) => {
   const { user } = await authService.verifyLoginTotp(req.body);
-  issueSession(res, user);
+  const { accessToken } = issueSession(res, user);
   sendResponse(res, {
     status: status6.OK,
     success: true,
     message: "Two-factor verification complete.",
-    data: { status: "ok", user: toPublicUser(user) }
+    data: { status: "ok", user: toPublicUser(user), accessToken }
   });
 });
 var forgotPassword2 = catchAsync(async (req, res) => {
@@ -2766,7 +2780,7 @@ import { Router as Router5 } from "express";
 // src/middleware/optionalAuth.ts
 var optionalAuth = async (req, _res, next) => {
   try {
-    const accessToken = cookieUtils.getCookie(req, "accessToken");
+    const accessToken = extractAccessToken(req);
     if (!accessToken) return next();
     const verifiedToken = jwtUtils.vefifyToken(accessToken, envVars.ACCESS_TOKEN_SECRET);
     if (!verifiedToken.success || !verifiedToken.data) return next();

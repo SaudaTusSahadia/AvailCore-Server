@@ -58,11 +58,20 @@ export const denyReadOnly = (req: Request, _res: Response, next: NextFunction) =
     return next();
 };
 
+export function extractAccessToken(req: Request): string | undefined {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+        const bearer = authHeader.slice(7).trim();
+        if (bearer) return bearer;
+    }
+    return cookieUtils.getCookie(req, "accessToken");
+}
+
 export const checkAuth =
     (...allowedRoles: AppRole[]) =>
     async (req: Request, _res: Response, next: NextFunction) => {
         try {
-            const accessToken = cookieUtils.getCookie(req, "accessToken");
+            const accessToken = extractAccessToken(req);
 
             if (!accessToken) {
                 throw new AppError(status.UNAUTHORIZED, "Unauthorized access! Please log in to continue.");
